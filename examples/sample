@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-source "${PLAYBASH_LIBS:-$HOME/.local/libs}/playbash.sh"
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
 
 playbash_step "demo"
 

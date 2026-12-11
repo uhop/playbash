@@ -13,7 +13,7 @@
 //   - runHost: spawn one playbook child, tee its output to a log, fetch
 //     and parse the sidecar after exit.
 //   - runHostSingle: single-host wrapper around runHost with a Rectangle.
-//   - runRemote: single-host remote run (installed copies, else pushed).
+//   - runRemote: single-host remote run (the host's playbook, else pushed).
 //   - runLocally: single-host @self run as a direct child.
 //   - runFanout: multi-host parallel runs through the StatusBoard.
 //   - validateCustomPlaybookPath: slash-convention path validator.
@@ -55,8 +55,16 @@ import {
   renderAggregated,
   renderSummary
 } from './sidecar.js';
-import {ensureWrapper, sshRun, stagePlaybookDir, stagePlaybookFiles} from './staging.js';
-import {LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX, STAGING_DIR, WRAPPER_MANAGED} from './paths.js';
+import {
+  WRAPPER_STAGED,
+  ensureWrapper,
+  sshRun,
+  stageLibs,
+  stageLocalLibs,
+  stagePlaybookDir,
+  stagePlaybookFiles
+} from './staging.js';
+import {LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX, STAGING_DIR} from './paths.js';
 import {die} from './errors.js';
 import {shellQuotePath} from './shell-escape.js';
 import {run} from './subprocess.js';
@@ -322,8 +330,8 @@ export async function probeConnectivity(targets) {
 
 // --- Remote PTY wrapper ---
 //
-// The actual wrapper is a Python script deployed to every managed host
-// at ~/.local/libs/playbash-wrap.py via chezmoi. See that file for the
+// The actual wrapper is a Python script, remote/playbash-wrap.py, staged
+// to each host's ~/.cache/playbash-staging. See that file for the
 // rationale (PTY allocation, POLLHUP-on-stdout disconnect detection,
 // signal-driven killpg cleanup of the bash subtree).
 //
@@ -331,8 +339,8 @@ export async function probeConnectivity(targets) {
 //
 // Trust split: `reportPath` (randomBytes hex), `hostName` (validated
 // against [a-zA-Z0-9._-]), `cols`/`rows` (integers), `libs` (constant or
-// null), `wrapperPath` (constant, either `~/.local/libs/playbash-wrap.py`
-// or `${STAGING_DIR}/playbash-wrap.py`) are all trusted and emitted raw.
+// null), `wrapperPath` (the constant `${STAGING_DIR}/playbash-wrap.py`)
+// are all trusted and emitted raw.
 // `playbookPath` is the one field that can carry operator-supplied bytes
 // — for a push of a single-file custom playbook with a space in its
 // basename, it's `${STAGING_DIR}/space test.sh`. `shellQuotePath` quotes
@@ -341,9 +349,9 @@ export async function probeConnectivity(targets) {
 // child of sshd's session shell — no intermediate bash -c layer to
 // absorb signals.
 //
-// `installed` runs the copies chezmoi put on the host, behind a guard that
-// answers with the wrapper's own "not here" line when either is missing,
-// so the runner pushes this machine's copies instead (see runInstalledFirst).
+// `guarded` runs the host's own playbook behind a guard that answers with
+// the wrapper's own "not here" line when it or the wrapper is missing, so
+// the runner pushes this machine's copy instead (see runInstalledFirst).
 function buildRemoteCommand({
   reportPath,
   hostName,
@@ -352,10 +360,10 @@ function buildRemoteCommand({
   playbookPath,
   wrapperPath,
   libs,
-  installed
+  guarded
 }) {
   return (
-    (installed
+    (guarded
       ? `[ -f ${wrapperPath} ] && [ -x ${shellQuotePath(playbookPath)} ] || ` +
         `{ echo __playbash_wrap_noexec; exit 127; }; `
       : '') +
@@ -371,10 +379,10 @@ function buildRemoteCommand({
 
 // Build a remote command line for `playbash exec` — runs an arbitrary
 // command through the PTY wrapper, no playbook or sidecar.
-function buildExecCommand({cols, rows, command, wrapperPath, installed}) {
+function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
   const escaped = command.replace(/'/g, "'\\''");
   return (
-    (installed ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; ` : '') +
+    (guarded ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; ` : '') +
     `LC_ALL=C ` +
     `PLAYBASH_WRAP_FEATURES=int ` +
     `COLUMNS=${cols} LINES=${rows} ` +
@@ -744,8 +752,8 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   // wait-status from the wrapped script). The status word reflects the
   // detection signal so the user can distinguish "needs sudo" from a
   // genuine non-zero exit.
-  // The noexec line means the host lacks the installed copies, and
-  // runInstalledFirst pushes them; a run it does not retry reports a skip.
+  // The noexec line means the host lacks its own copy, and runInstalledFirst
+  // pushes this machine's; a run it does not retry reports a skip.
   const ok = noExec || (!stuckReason && !result.signal && result.code === 0);
   const statusWord = noExec
     ? 'skipped'
@@ -774,8 +782,8 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   };
 }
 
-// Run the host's installed copies first. A host without them answers "not
-// here" at once, gets this machine's copies pushed, and runs again; a
+// Run the host's own copy first. A host without it answers "not here" at
+// once, gets this machine's copy pushed, and runs again; a
 // failed push is that host's failure. `attempt` is {makeChild,
 // getSidecarText}; `pushAttempt` stages and returns the second one.
 async function runInstalledFirst(runAttempt, attempt, pushAttempt) {
@@ -1005,33 +1013,36 @@ function makeReportPath(baseDir) {
 // Build the wrapper/playbook/libs triple for an ssh-backed run. Throws on
 // validation or staging failure; the caller wraps in try/catch and either
 // die()s (single-host) or marks the host as a per-host failure (fan-out).
+// The wrapper and the helper always come from the staging folder.
 //
-//   installed=true → the chezmoi-installed paths, no staging; the command
-//                    line checks they exist (buildRemoteCommand)
-//   playbook=null  → exec mode: stage the wrapper alone via ensureWrapper
-//   playbook=set   → playbook mode: stage wrapper + helper + playbook (or
-//                    directory tree) via stagePlaybook*
+//   inPlace=true   → the host's own playbook, after staging the wrapper and
+//                    the helper (probe + upload); exec: the wrapper as the
+//                    cache knows it. The command line checks the files exist
+//   inPlace=false  → push: the playbook (or directory tree) staged beside
+//                    them; exec: the wrapper uploaded past the cache
 async function prepareRemoteJob({
   playbook,
   customPath,
   customPathKind,
   hostName,
   address,
-  installed
+  inPlace
 }) {
-  if (installed) {
-    return {
-      wrapperPath: WRAPPER_MANAGED,
-      playbookPath: playbook ? `~/.local/bin/playbash-${playbook}` : undefined,
-      libs: null,
-      installed: true
-    };
-  }
   if (!playbook) {
     return {
-      wrapperPath: await ensureWrapper(address, hostName),
+      wrapperPath: await ensureWrapper(address, hostName, {force: !inPlace}),
       playbookPath: undefined,
-      libs: null
+      libs: null,
+      guarded: inPlace
+    };
+  }
+  if (inPlace) {
+    await stageLibs(address, hostName);
+    return {
+      wrapperPath: WRAPPER_STAGED,
+      playbookPath: `~/.local/bin/${PLAYBOOK_PREFIX}${playbook}`,
+      libs: STAGING_DIR,
+      guarded: true
     };
   }
   const resolvedPath = customPath ? expandTemplate(customPath, {host: hostName}) : null;
@@ -1044,7 +1055,7 @@ async function prepareRemoteJob({
       ? await stagePlaybookDir(address, hostName, resolvedPath)
       : await stagePlaybookFiles(address, hostName, playbook, resolvedPath);
   return {
-    wrapperPath: `${STAGING_DIR}/playbash-wrap.py`,
+    wrapperPath: WRAPPER_STAGED,
     playbookPath: `${STAGING_DIR}/${remoteName}`,
     libs: STAGING_DIR
   };
@@ -1088,6 +1099,7 @@ function prepareLocalJob({playbook, command, customPath, customPathKind, hostNam
   if (playbook) {
     baseEnv.PLAYBASH_REPORT = reportPath;
     baseEnv.PLAYBASH_HOST = hostName;
+    baseEnv.PLAYBASH_LIBS = stageLocalLibs();
   }
   const spawnOpts = sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS;
   return {
@@ -1149,7 +1161,7 @@ function remoteAttempt({job, playbook, command, hostName, address, sudoPassword}
             rows,
             command,
             wrapperPath: job.wrapperPath,
-            installed: job.installed
+            guarded: job.guarded
           })
         : buildRemoteCommand({reportPath, hostName, cols, rows, ...job});
       return makeRemoteChild(address, wrapped, sudoPassword);
@@ -1158,8 +1170,8 @@ function remoteAttempt({job, playbook, command, hostName, address, sudoPassword}
   };
 }
 
-// The attempts for one remote host: the installed copies first, with a
-// pushed second attempt when the host has none; `push` stages from the start.
+// The attempts for one remote host: its own copy first, with a pushed
+// second attempt when the host has none; `push` stages from the start.
 async function remoteAttempts({
   playbook,
   command,
@@ -1170,7 +1182,7 @@ async function remoteAttempts({
   push,
   sudoPassword
 }) {
-  const attemptFor = async installed =>
+  const attemptFor = async inPlace =>
     remoteAttempt({
       job: await prepareRemoteJob({
         playbook,
@@ -1178,7 +1190,7 @@ async function remoteAttempts({
         customPathKind,
         hostName,
         address,
-        installed
+        inPlace
       }),
       playbook,
       command,

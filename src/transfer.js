@@ -37,8 +37,8 @@ import {hostHasZstd} from './capabilities.js';
 // expands it per-target. The remote path resolution belongs on the remote.
 //
 // Only intended for the user-supplied remote path argument of put/get.
-// Local paths and chezmoi-managed remote paths (which already use literal
-// `~/...`) are unaffected.
+// Local paths and the runner's own remote paths (which already use a
+// literal `~/...`) are unaffected.
 function normalizeRemotePath(path) {
   const home = homedir();
   if (path === home) return '~';

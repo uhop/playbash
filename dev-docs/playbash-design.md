@@ -21,18 +21,18 @@ Companion docs:
 
 ## Shape
 
-- **Runner**: Node CLI (`~/.local/bin/playbash`), single entrypoint, minimal deps. Handles
+- **Runner**: Node CLI (`bin/playbash`, installed by npm), single entrypoint, minimal deps. Handles
   inventory, connection lifecycle, sidecar collection, live output rendering, and the final summary.
-- **Playbooks**: `bash` scripts at `~/.local/bin/playbash-*`, distributed via chezmoi to every
-  managed host, sourcing `${PLAYBASH_LIBS:-$HOME/.local/libs}/playbash.sh` for the helper API.
-  `PLAYBASH_LIBS` defaults to `~/.local/libs` and is overridable by the runner for upload mode
-  (milestone 16). Playbooks stay readable, debuggable in isolation, and _directly runnable by hand_
-  over plain `ssh` without setting any playbash-specific env vars — sidecar reporting activates only
-  when `$PLAYBASH_REPORT` is set by the runner.
-- **PTY wrapper**: `~/.local/libs/playbash-wrap.py`, a small Python script the runner spawns on the
-  remote host to allocate a PTY for the playbook and propagate signals back to the bash subtree on
-  disconnect. Replaces the original `script(1)` approach (see [PTY allocation](#pty-allocation)
-  below).
+- **Playbooks**: `bash` scripts at `~/.local/bin/playbash-*`, on the operator machine and on any
+  host that has its own copy, sourcing `${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh`
+  for the helper API. The runner sets `PLAYBASH_LIBS` on every run, and its default is where every
+  run stages the helper. Playbooks stay readable, debuggable in isolation, and _directly runnable by
+  hand_ over plain `ssh` on any host playbash has reached, without setting any playbash-specific env
+  vars — sidecar reporting activates only when `$PLAYBASH_REPORT` is set by the runner.
+- **PTY wrapper**: `remote/playbash-wrap.py`, a small Python script the runner stages to
+  `~/.cache/playbash-staging/` and spawns on the remote host to allocate a PTY for the playbook and
+  propagate signals back to the bash subtree on disconnect. Replaces the original `script(1)`
+  approach (see [PTY allocation](#pty-allocation) below).
 - **Transport**: plain `ssh` / `rsync` / `sftp`. Connection multiplexing is delegated entirely to
   the user's existing `~/.ssh/config` (`ControlMaster auto`, `ControlPath ~/.ssh/sockets/%r@%h-%p`,
   `ControlPersist 5m`). See [Connection management](#connection-management) below.
@@ -331,8 +331,10 @@ limits:
   handler appends ` int` to its PID line and removes the variable from the playbook's environment. A
   wrapper without it sends the bare line, and a single press stops that host as a whole with the
   status `interrupted`, the way a stuck host is stopped. A runner older than 3.8.0 asks for nothing
-  and gets the bare line. The first run after an update meets old wrappers on every managed host,
-  because the running wrapper predates the `chezmoi update` that replaces its file.
+  and gets the bare line. Until 4.0.0 the first run after an update met old wrappers on every
+  managed host, because the running wrapper predated the `chezmoi update` that replaced its file;
+  since then a run stages its own wrapper before it starts, and only an `exec`, whose staging trusts
+  this machine's cache, can meet an older one another machine's playbash staged.
 - **The playbook side.** `playbash.sh` traps SIGINT in the playbook's shell. A section's subshell
   resets the trap and dies with exit 130, which `playbash_section` reports as `section interrupted`.
   The shell runs the trap after the subshell exits and goes on to the next section. Run directly,
@@ -349,52 +351,61 @@ limits:
 
 ## Runtime model
 
-Playbooks are expected to already live on the target host, distributed by `chezmoi` to the same
-conventional locations as everything else: scripts in `~/.local/bin/` and sourced helpers in
-`~/.local/libs/`. This is the **primary mode**. It mirrors how `upd`, `cln`, and `dcm` are deployed
-today, and it has two important properties:
+A host may keep its own playbooks in `~/.local/bin/`, the conventional location for scripts, and a
+run uses a host's own copy first. This is the **primary mode**. The wrapper and the helper are the
+runner's: every run stages them in `~/.cache/playbash-staging/`, so a host runs the same wrapper and
+helper as the runner that reached it. It has two important properties:
 
-- The playbook script is _directly runnable by hand_ over plain `ssh` with no environment setup.
-  Helpers are found via `${PLAYBASH_LIBS:-$HOME/.local/libs}/playbash.sh` (the default expands to
-  the chezmoi-managed path). Sidecar reporting is opt-in: if `$PLAYBASH_REPORT` is unset, the
-  helpers print human-readable output and skip the JSON-lines append.
-- Playbash does not need to copy anything for the common case. It only sets a few env vars and runs
-  the script.
+- The playbook script is _directly runnable by hand_ over plain `ssh` with no environment setup on a
+  host playbash has reached once. Helpers are found via
+  `${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh`. Sidecar reporting is opt-in: if
+  `$PLAYBASH_REPORT` is unset, the helpers print human-readable output and skip the JSON-lines
+  append.
+- Playbash copies the playbook only to a host without its own. The wrapper and the helper cost one
+  SHA-256 probe per host per run, and an upload only when the host's copies differ.
 
-A secondary **upload mode** for ad-hoc playbooks not yet in the chezmoi tree shipped in v3 (roadmap
-milestones 16 + custom playbook paths). See below. Since 3.9.0 it also serves a host that lacks the
-installed copies.
+A secondary **upload mode** for ad-hoc playbooks shipped in v3 (roadmap milestones 16 + custom
+playbook paths). See below. Since 3.9.0 it also serves a host that lacks its own playbook.
 
 ### Primary mode
 
 For each `(playbook, host)`:
 
-1. **Ask the host.** The playbook is `~/.local/bin/playbash-foo` on the target, run by
-   `~/.local/libs/playbash-wrap.py`, both installed by chezmoi. The command line checks that both
-   exist before `exec python3`, and answers with the wrapper's own `__playbash_wrap_noexec` line
-   when either is missing. On that line the runner pushes this machine's copies (upload mode) and
-   runs again in the same slot, and the status line marks the host `(pushed)`. A host with the
-   copies pays nothing extra; a host without them pays one extra ssh round trip before the push.
-   `exec` does the same with the wrapper alone. Until 3.9.0, membership in `all` decided this, and a
-   host in `all` without the playbook was skipped. An `@self` run uses this machine's own copy, so
-   there a missing playbook is an error (`no script`), not a push. A path, given to `push` or as
-   `run`'s and `debug`'s playbook, runs in place on `@self` (since 3.9.2): a directory's `main.sh`,
-   a file directly, or a file without its exec bit by its `#!` line, as the executable copy staged
-   on a remote host would run. A `{host}` path with no file for `@self` skips it, as it skips a
-   remote host.
-2. **Run playbook.** The runner spawns
-   `ssh "$host" -- env LC_ALL=C PLAYBASH_REPORT=... PLAYBASH_HOST=... COLUMNS=... LINES=... exec python3 -u ~/.local/libs/playbash-wrap.py ~/.local/bin/playbash-foo`,
-   after the check in step 1. The Python wrapper allocates the PTY on the target and execvps the
+1. **Stage the wrapper and the helper.** One ssh call hashes the host's copies in
+   `~/.cache/playbash-staging/` (`probeRemoteShas`), and a copy that is missing or differs from the
+   package's is uploaded, through a temporary file and a rename, so a run that starts meanwhile from
+   this machine or another never reads half a file. Measured 2026-12-11 on the fleet: 0.32 s a run
+   on one Linux host and 0.40 s on a Mac, nearly all of it the hosts' `~/.bashrc`, which bash
+   sources for every remote command. Until 4.0.0 a run used the wrapper and the helper the dotfiles
+   installed in `~/.local/libs`.
+2. **Ask the host.** The playbook is `~/.local/bin/playbash-foo` on the target. The command line
+   checks that it and the staged wrapper exist before `exec python3`, and answers with the wrapper's
+   own `__playbash_wrap_noexec` line when either is missing. On that line the runner pushes this
+   machine's copy (upload mode) and runs again in the same slot, and the status line marks the host
+   `(pushed)`. A host with its own playbook pays nothing more; a host without it pays one extra ssh
+   round trip before the push. `exec` needs only the wrapper and stages it through a local cache
+   with no probe; its command line checks the file, and a host that lost it gets it again on the
+   same line. Until 3.9.0, membership in `all` decided this, and a host in `all` without the
+   playbook was skipped. An `@self` run uses this machine's own copy, and stages the wrapper and the
+   helper in this machine's `~/.cache/playbash-staging/` as a remote run does, so a hand run finds
+   the helper here too; there a missing playbook is an error (`no script`), not a push. A path,
+   given to `push` or as `run`'s and `debug`'s playbook, runs in place on `@self` (since 3.9.2): a
+   directory's `main.sh`, a file directly, or a file without its exec bit by its `#!` line, as the
+   executable copy staged on a remote host would run. A `{host}` path with no file for `@self` skips
+   it, as it skips a remote host.
+3. **Run playbook.** The runner spawns
+   `ssh "$host" -- env LC_ALL=C PLAYBASH_REPORT=... PLAYBASH_HOST=... PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py ~/.local/bin/playbash-foo`,
+   after the check in step 2. The Python wrapper allocates the PTY on the target and execvps the
    playbook in the child. The leading `exec` ensures python becomes the direct child of sshd's
    session shell with no intermediate `bash -c` to absorb signals.
-3. **Capture output.** Runner reads ssh's stdout (which carries the PTY-multiplexed stream from the
+4. **Capture output.** Runner reads ssh's stdout (which carries the PTY-multiplexed stream from the
    wrapper), keeps a rolling buffer of the last N lines (default 5), renders them as a fixed-height
    rectangle with ANSI cursor controls. The full uncut byte stream is also tee'd to
    `~/.cache/playbash/runs/<timestamp>-<host>-<playbook>.log` on the local side.
-4. **Watch for stdin waits.** See [Interactive input detection](#interactive-input-detection) below.
-5. **Collect sidecar.** When the playbook exits, fetch `$PLAYBASH_REPORT` via a follow-up
+5. **Watch for stdin waits.** See [Interactive input detection](#interactive-input-detection) below.
+6. **Collect sidecar.** When the playbook exits, fetch `$PLAYBASH_REPORT` via a follow-up
    `ssh "$host" -- cat $reportPath; rm -f $reportPath`. Parse it.
-6. **Render summary.** Status line + grouped warnings / actions / errors.
+7. **Render summary.** Status line + grouped warnings / actions / errors.
 
 The ssh master is left to `ControlPersist`.
 
@@ -409,9 +420,9 @@ Directory form is for ad-hoc playbooks that need to ship private helpers — the
 entry point and its sibling files into one self-contained artifact.
 
 - **Trigger.** The slash-convention path resolves to a directory (`statSync(...).isDirectory()`).
-  This is the only trigger; chezmoi-managed playbooks under `~/.local/bin/playbash-*` remain
-  single-file (a directory there would lose the "runnable by hand over plain
-  `ssh host playbash-foo`" property — directories aren't found by PATH lookup).
+  This is the only trigger; playbooks under `~/.local/bin/playbash-*` remain single-file (a
+  directory there would lose the "runnable by hand over plain `ssh host playbash-foo`" property —
+  directories aren't found by PATH lookup).
 - **Entry point.** Hardcoded convention: `<dir>/main.sh`. Must exist and be a regular _executable_
   file. The runner validates both at the operator side before any ssh work; failures die fast with
   `chmod +x <path>` as the actionable hint. The exec bit is required (not silently chmod'd at upload
@@ -434,8 +445,8 @@ entry point and its sibling files into one self-contained artifact.
   per-host failure (caught and reported in the status board) and does not abort in-flight runs on
   other hosts.
 - **Caveat.** Like single-file `push`, only self-contained playbooks work — a directory playbook
-  that depends on chezmoi-managed scripts (`upd`, `cln`, `dcms`) is no different from a single-file
-  playbook with the same dependency.
+  that depends on scripts installed on the host (`upd`, `cln`, `dcms`) is no different from a
+  single-file playbook with the same dependency.
 
 The runner code is unified: `runRemote` and `runFanout` each call `validateCustomPlaybookPath` once
 and dispatch to `stagePlaybookDir` or `stagePlaybookFiles` based on the result. `buildRemoteCommand`
@@ -536,7 +547,8 @@ Optional fields:
 
 Two helpers write to the sidecar, depending on which library a script sources:
 
-**`~/.local/libs/playbash.sh`** — original API for purpose-built playbooks:
+**`playbash.sh`** (`remote/playbash.sh`, staged on every run) — original API for purpose-built
+playbooks:
 
 ```bash
 playbash_info  "installed 12 packages"
@@ -636,8 +648,8 @@ See [`tty-simulation.md`](./done/tty-simulation.md) for additional background on
 
 ### PTY allocation
 
-The PTY is allocated **on the target** by `~/.local/libs/playbash-wrap.py`, a small Python script.
-ssh runs with plain pipes on both sides (no `-tt`).
+The PTY is allocated **on the target** by `playbash-wrap.py`, a small Python script. ssh runs with
+plain pipes on both sides (no `-tt`).
 
 Why a wrapper at all:
 
@@ -665,9 +677,9 @@ its child. `GIT_PAGER` is needed because git's `core.pager` (`delta` in these do
 `PAGER`. A tool's own pager variable (`MANPAGER`, `SYSTEMD_PAGER`, `GH_PAGER`) still wins where a
 host sets it; the dotfiles set none.
 
-The wrapper is a small script, deployed via chezmoi to every managed host alongside `playbash.sh`.
-The runner builds the remote command line as plain string interpolation — host names are validated
-against `[a-zA-Z0-9._-]`, playbook names against the same regex — so injection is not a concern.
+The wrapper is a small script, staged on every run alongside `playbash.sh`. The runner builds the
+remote command line as plain string interpolation — host names are validated against
+`[a-zA-Z0-9._-]`, playbook names against the same regex — so injection is not a concern.
 
 ## Repository layout
 
@@ -678,7 +690,7 @@ src/
   render.js                 # Rectangle, HostSlot, StatusBoard, COLOR, sanitizer
   inventory.js              # load, resolve, self detection, target filtering
   sidecar.js                # JSON-lines parser, per-host + cross-host aggregation
-  staging.js                # wrapper staging for vanilla hosts, BatchMode ssh
+  staging.js                # staging the wrapper, helper, and pushed playbooks; BatchMode ssh
   runner.js                 # execution pipeline: spawn, tee, sidecar, fan-out
   transfer.js               # put/get file transfer (ssh; a local sh for @self)
   commands.js               # list, hosts, log, __complete-targets, --bash-completion
@@ -703,8 +715,8 @@ Notes:
 
 - The package ships the runner and the remote side together. `paths.js` finds `remote/` and
   `completion.bash` beside its own module (`import.meta.url`), so a checkout, an npm install, and
-  the bin link npm makes all run the same files. The runner stages the package's `remote/` files to
-  a host that lacks installed copies under `~/.local/libs`.
+  the bin link npm makes all run the same files. Every run stages the package's `remote/` files in a
+  host's `~/.cache/playbash-staging/`.
 - There is no `connection.js` because connection lifecycle is delegated to `~/.ssh/config` (see
   [Connection management](#connection-management)).
 - `cmdList` filters out `.js` files defensively, in case future helpers land in `bin/`.
@@ -782,8 +794,8 @@ Two sections:
     `playbash put`.
   - `~/.local/bin/playbash-*` are present and executable. Non-executable entries → `fail` with a
     `chmod +x` hint.
-  - The package's own `remote/playbash.sh` and `remote/playbash-wrap.py` exist, which the runner
-    stages to a host without the installed copies.
+  - The package's own `remote/playbash.sh` and `remote/playbash-wrap.py` exist, which every run
+    stages.
   - Host-local additions in `~/.config/playbash/local/*.sh`, each run through `bash -n`: listed when
     they parse, `fail` naming any that does not.
   - `python3 --version` succeeds on PATH.

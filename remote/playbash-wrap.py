@@ -34,12 +34,12 @@
 #   5. Sets PAGER and GIT_PAGER to cat for the playbook, so nothing it
 #      runs waits in a pager.
 #
-# Deployed via chezmoi to ~/.local/libs/playbash-wrap.py on every managed
-# host. The runner invokes it via:
+# The runner stages it to ~/.cache/playbash-staging/playbash-wrap.py on
+# each host and invokes it via:
 #
 #   ssh host -- 'LC_ALL=C PLAYBASH_REPORT=... PLAYBASH_HOST=... \
-#                COLUMNS=... LINES=... \
-#                exec python3 -u ~/.local/libs/playbash-wrap.py \
+#                PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... \
+#                exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py \
 #                              ~/.local/bin/playbash-<name>'
 #
 # `exec` so python becomes the direct child of sshd's session shell with

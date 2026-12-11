@@ -22,10 +22,7 @@ export const LOCAL_DIR_REMOTE = '~/.config/playbash/local';
 // Per-run logs (one file per host/command/timestamp).
 export const LOG_DIR = join(homedir(), '.cache', 'playbash', 'runs');
 
-// The wrapper a host has installed, as a literal `~` path the remote shell
-// expands. Distinct from PTY_WRAPPER, the package's own copy on this machine.
-export const WRAPPER_MANAGED = '~/.local/libs/playbash-wrap.py';
-
-// Staging directory used on the *remote* side for vanilla / push runs,
-// expressed as a literal `~`-prefixed string for the same reason.
+// Staging directory used on the *remote* side for every run, as a literal
+// `~` path the remote shell expands, and the same folder on this machine.
 export const STAGING_DIR = '~/.cache/playbash-staging';
+export const STAGING_DIR_LOCAL = join(homedir(), '.cache', 'playbash-staging');

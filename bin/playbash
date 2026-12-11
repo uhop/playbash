@@ -67,8 +67,9 @@ usage:
 targets:
   comma-separated hosts and groups from ~/.config/playbash/inventory.json;
   "-name" removes a host or a group (anywhere but first), and "@self" adds
-  this machine, which every other name skips; a host without the installed
-  playbook or wrapper gets this machine's copy pushed
+  this machine, which every other name skips; every run stages the wrapper
+  and the helper in ~/.cache/playbash-staging, and a host without the
+  playbook gets this machine's copy pushed
 
 options:
   -n, --lines N      live output rectangle height (default 5; exec defaults to 0)

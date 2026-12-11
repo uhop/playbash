@@ -3,7 +3,8 @@
 # of every name the inventory does not list), put and get on @self, a path pushed to
 # @self, host-local additions (playbash_local and doctor's check), and Ctrl-C (the section
 # trap, the wrapper's SIGUSR1, the board's choice of host, and the run without a terminal),
-# the wrapper's pager settings, and the files the package finds beside itself.
+# the wrapper's pager settings, the staging of the helper and the wrapper, and the files
+# the package finds beside itself.
 #
 # Links the checkout's playbash into an isolated HOME, as npm links a package's bin, with
 # its own inventory and ssh config, and puts a stub ssh first on PATH that logs every call,
@@ -241,9 +242,9 @@ command rm -f "$local_dir"/*.sh
 out=$(playbash doctor || true)
 check 'with none it says so' matches "$out" '✓ local additions +none \('
 
-printf '=== installed copies first, pushed when missing ===\n'
+printf '=== the host'"'"'s playbook first, the helper and wrapper staged every run ===\n'
 # A stub ssh that plays each host: it runs the remote command here under the host's own
-# HOME, so a host's installed and pushed copies are files the checks can look at.
+# HOME, so a host's own and staged copies are files the checks can look at.
 mkdir -p "$work/hostbin"
 printf '%s\n' '#!/bin/sh' \
   'while [ $# -gt 0 ]; do' \
@@ -253,14 +254,19 @@ printf '%s\n' '#!/bin/sh' \
 chmod +x "$work/hostbin/ssh"
 export HOSTS_DIR="$work/hosts"
 greet() {
-  printf '%s\n' '#!/usr/bin/env bash' 'source "${PLAYBASH_LIBS:-$HOME/.local/libs}/playbash.sh"' \
+  printf '%s\n' '#!/usr/bin/env bash' "source \"\${PLAYBASH_LIBS:-\$HOME/${4:-.cache/playbash-staging}}/playbash.sh\" || exit 9" \
     "echo \"greet: $2 on \$PLAYBASH_HOST\"" "exit ${3:-0}" >|"$1/playbash-greet"
   chmod +x "$1/playbash-greet"
 }
 greet "$HOME/.local/bin" 'this machine'
 for h in inst half failing bare bare2; do mkdir -p "$HOSTS_DIR/$h/.local/bin" "$HOSTS_DIR/$h/.local/libs"; done
-for h in inst half failing; do cp "$libs/playbash-wrap.py" "$libs/playbash.sh" "$HOSTS_DIR/$h/.local/libs/"; done
-greet "$HOSTS_DIR/inst/.local/bin" 'the host'
+# Copies a host installed the old way, which no run reads any more.
+for h in inst half failing; do
+  cp "$libs/playbash-wrap.py" "$HOSTS_DIR/$h/.local/libs/"
+  printf '%s\n' 'echo "the old helper ran"' >|"$HOSTS_DIR/$h/.local/libs/playbash.sh"
+done
+# The host's own playbook keeps the old default, as the fleet's playbooks do.
+greet "$HOSTS_DIR/inst/.local/bin" 'the host' 0 .local/libs
 greet "$HOSTS_DIR/failing/.local/bin" 'the host' 3
 inventory '{"inst": "inst", "half": "half", "failing": "failing", "bare": "bare", "bare2": "bare2", "pair": ["inst", "bare"]}'
 on_hosts() {
@@ -269,10 +275,20 @@ on_hosts() {
   (export PATH="$work/hostbin:$PATH" && time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@" 2>|"$work/stderr")
 }
 staged() { [[ -e $HOSTS_DIR/$1/.cache/playbash-staging/$2 ]]; }
+same_as_package() { cmp -s "$libs/$2" "$HOSTS_DIR/$1/.cache/playbash-staging/$2"; }
 out=$(on_hosts run inst greet || true)
-check 'a host with the playbook installed runs its own copy' matches "$out" 'greet: the host on inst'
-check 'with nothing pushed' bash -c '! [[ -e $1 ]]' _ "$HOSTS_DIR/inst/.cache/playbash-staging"
-check 'and no mark' not_said '(pushed)'
+check 'a host with the playbook runs its own copy' matches "$out" 'greet: the host on inst'
+check 'with the staged helper, never the old one' bash -c '! grep -q "the old helper ran" <<<"$1"' _ "$out"
+check 'the helper is staged' same_as_package inst playbash.sh
+check 'and the wrapper' same_as_package inst playbash-wrap.py
+check 'the playbook is not pushed' bash -c '! [[ -e $1 ]]' _ "$HOSTS_DIR/inst/.cache/playbash-staging/playbash-greet"
+check 'and the run is not marked' not_said '(pushed)'
+{ printf '%s\n' '# changed on the host' >>"$HOSTS_DIR/inst/.cache/playbash-staging/playbash.sh"; } 2>/dev/null || true
+command rm -f "$HOSTS_DIR/inst/.cache/playbash-staging/playbash-wrap.py"
+out=$(on_hosts run inst greet || true)
+check 'the next run still runs' matches "$out" 'greet: the host on inst'
+check 'a staged helper that changed is replaced' same_as_package inst playbash.sh
+check 'a staged wrapper that is gone comes back' same_as_package inst playbash-wrap.py
 out=$(on_hosts run bare greet || true)
 check 'a host without it gets this machine'"'"'s copy' matches "$out" 'greet: this machine on bare'
 check 'pushed with the wrapper' staged bare playbash-wrap.py
@@ -281,20 +297,28 @@ check 'as pushed' said '(pushed)'
 check 'one log, the pushed run'"'"'s: the empty first one is gone' \
   test "$(find "$HOME/.cache/playbash/runs/bare/greet" -name '*.log' | wc -l)" -eq 1
 out=$(on_hosts run half greet || true)
-check 'a host with the wrapper but not the playbook gets it pushed too' matches "$out" 'greet: this machine on half'
+check 'old installed copies without the playbook get it pushed too' matches "$out" 'greet: this machine on half'
 on_hosts run failing greet >/dev/null || true
-check 'an installed playbook that fails is a failure, not a push' said 'exit 3'
+check 'a host'"'"'s playbook that fails is a failure, not a push' said 'exit 3'
 check 'nothing pushed' not_said '(pushed)'
 on_hosts run pair greet >/dev/null || true
 check 'a fan-out pushes only where it is missing' bash -c \
   'grep -q "✓ bare greet in .*(pushed)" "$1" && grep -q "✓ inst greet in" "$1" && ! grep -q "inst greet in .*(pushed)" "$1"' \
   _ "$work/stderr"
 out=$(on_hosts exec bare2 -- echo exec-ran || true)
-check 'exec pushes the wrapper where it is missing' matches "$out" 'exec-ran'
+check 'exec stages the wrapper' matches "$out" 'exec-ran'
 check 'the wrapper is staged' staged bare2 playbash-wrap.py
-out=$(on_hosts exec inst -- echo exec-ran || true)
-check 'and uses the installed one where it is not' matches "$out" 'exec-ran'
-check 'with nothing pushed' bash -c '! [[ -e $1 ]]' _ "$HOSTS_DIR/inst/.cache/playbash-staging"
+command rm -f "$HOSTS_DIR/bare2/.cache/playbash-staging/playbash-wrap.py"
+out=$(on_hosts exec bare2 -- echo exec-ran || true)
+check 'exec stages it again on a host that lost it' matches "$out" 'exec-ran'
+check 'where it is back' staged bare2 playbash-wrap.py
+out=$(unset PLAYBASH_LIBS && on_hosts run @self greet || true)
+check '@self stages the helper here too' matches "$out" "greet: this machine on $self_name"
+check 'the same as a host'"'"'s' cmp -s "$libs/playbash.sh" "$HOME/.cache/playbash-staging/playbash.sh"
+out=$(unset PLAYBASH_LIBS PLAYBASH_HOST && "$HOME/.local/bin/playbash-greet" 2>&1 || true)
+check 'so a hand run here finds it' matches "$out" '^greet: this machine on $'
+check 'no staging left a temporary file' bash -c \
+  '! find "$@" -path "*/playbash-staging/.*" | grep -q .' _ "$HOSTS_DIR" "$HOME/.cache"
 check 'no host left an empty log' bash -c '! find "$1" -name "*.log" -empty | grep -q .' _ "$HOME/.cache/playbash/runs"
 
 printf '=== a path on @self ===\n'
@@ -420,7 +444,7 @@ check 'until the pin runs out' \
 inventory '{"all": ["a"]}'
 cp "$work/pb/playbash-ctrlc" "$HOME/.local/bin/playbash-ctrlc"
 command rm -f "$work/steps.log"
-PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
+STEPS="$work/steps.log" \
   python3 -c "$own_group" "$HOME/.local/bin/playbash" run @self ctrlc >/dev/null 2>|"$work/stderr" &
 runner_pid=$!
 rc=0
