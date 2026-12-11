@@ -4,7 +4,7 @@
 
 ## Overview
 
-`playbash` is a command-line tool. A playbook is a plain bash script; on each target it runs through a PTY wrapper, writes events to a JSON-lines report, and the runner prints one summary across all hosts. Targets need SSH, bash 3.2 or later, and Python 3; every run stages its helper files in `~/.cache/playbash-staging`, so they need no installs.
+`playbash` is a command-line tool. A playbook is a plain bash script. On each target it runs through a PTY wrapper, writes events to a JSON-lines report, and the runner prints one summary across all hosts. Targets need SSH, bash 3.2 or later, and Python 3; every run stages its helper files in `~/.cache/playbash-staging`, so they need no installs.
 
 - NPM: https://npmjs.org/package/playbash
 - GitHub: https://github.com/uhop/playbash
@@ -28,6 +28,7 @@ Targets come first: comma-separated hosts and groups from `~/.config/playbash/in
 - `playbash exec TARGETS -- COMMAND`: run one command on every target.
 - `playbash put TARGETS LOCAL [REMOTE]`, `playbash get TARGETS REMOTE [LOCAL]`: copy files; `{host}` in a path expands per target.
 - `playbash list`, `playbash hosts`, `playbash log [HOST] [PLAYBOOK]`, `playbash doctor`.
+- `playbash --libs`: print the installed package's folder of `playbash.sh` and `playbash-pkg.sh`, for a script outside a run: `source "$(playbash --libs)/playbash.sh"`.
 - Options: `-n N` (live lines), `-p N` (parallel hosts), `--sudo` (type the password once, answered on each host's prompt), `--report` (plain-text summary on stdout), `-N` (skip the reach check).
 
 Exit status: a single-host run exits with the host's status; a run on several hosts exits 1 when any failed; a cancelled run exits 130.

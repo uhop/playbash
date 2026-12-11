@@ -603,6 +603,11 @@ check '--version prints the version package.json carries' \
   test "$(playbash --version)" = "playbash $(node -p "require('$source_dir/package.json').version")"
 check '--bash-completion prints the script beside the modules' \
   test "$(playbash --bash-completion)" = "$(<"$src/completion.bash")"
+check '--libs prints the folder of the helper and the package-manager steps' \
+  test "$(playbash --libs)" = "$libs"
+check 'which a script outside a run sources from there' bash -c \
+  'PATH="$1:$PATH"; d=$(playbash --libs) && source "$d/playbash.sh" && source "$d/playbash-pkg.sh" &&
+    type playbash_section playbash_pkg_upgrade >/dev/null' _ "$HOME/.local/bin"
 out=$(playbash doctor || true)
 check 'doctor finds the helper beside the package' matches "$out" "✓ playbash\.sh +$libs/playbash\.sh\$"
 check 'and the wrapper' matches "$out" "✓ PTY wrapper +$libs/playbash-wrap\.py\$"

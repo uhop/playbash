@@ -43,7 +43,8 @@ macOS, as the operator machine and as targets; Windows is out of scope.
 ## Architecture quick reference
 
 - **`bin/playbash`**: argument parsing and dispatch; reads its version and home page from
-  `package.json`.
+  `package.json`; `--libs` prints `REMOTE_DIR` (`src/paths.js`), so a script outside a run sources
+  the package's helper.
 - **`src/runner.js`**: the execution pipeline (spawning, the stuck-on-input detector, Ctrl-C
   handling, the remote command lines, fan-out, and the sidecar fetch).
 - **`src/staging.js`**: staging into `~/.cache/playbash-staging` on a host. Every run probes and

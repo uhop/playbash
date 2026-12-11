@@ -10,9 +10,11 @@ export const PLAYBOOK_PREFIX = 'playbash-';
 
 // Files the package ships: the remote side it stages, the completion script,
 // and the example playbooks a name falls back to.
-export const HELPER_LIB = fileURLToPath(new URL('../remote/playbash.sh', import.meta.url));
-export const PKG_LIB = fileURLToPath(new URL('../remote/playbash-pkg.sh', import.meta.url));
-export const PTY_WRAPPER = fileURLToPath(new URL('../remote/playbash-wrap.py', import.meta.url));
+// REMOTE_DIR is what `playbash --libs` prints, for scripts outside a run.
+export const REMOTE_DIR = fileURLToPath(new URL('../remote', import.meta.url));
+export const HELPER_LIB = join(REMOTE_DIR, 'playbash.sh');
+export const PKG_LIB = join(REMOTE_DIR, 'playbash-pkg.sh');
+export const PTY_WRAPPER = join(REMOTE_DIR, 'playbash-wrap.py');
 export const COMPLETION_SCRIPT = fileURLToPath(new URL('./completion.bash', import.meta.url));
 export const EXAMPLES_DIR = fileURLToPath(new URL('../examples/', import.meta.url));
 

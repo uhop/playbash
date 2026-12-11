@@ -104,6 +104,9 @@ fi
 playbash_section_report
 ```
 
+A script that `playbash` doesn't run, such as a cron job or a maintenance command, sources the
+helper from the installed package: `. "$(playbash --libs)/playbash.sh"`.
+
 For the helper's functions, the package-manager steps the bundled playbooks use, and per-host
 additions, see [Playbooks](https://github.com/uhop/playbash/wiki/Playbooks).
 

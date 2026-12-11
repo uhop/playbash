@@ -28,6 +28,7 @@ import {die} from '../src/errors.js';
 import {COLOR} from '../src/render.js';
 import {filterSelf, isSelfAddress, loadInventory, resolveTargets} from '../src/inventory.js';
 import {runDoctor} from '../src/doctor.js';
+import {REMOTE_DIR} from '../src/paths.js';
 
 // Hard dependencies: playbash spawns ssh on every remote operation and tar
 // for the directory-transfer pipelines in put/get. Catch missing tools
@@ -64,6 +65,7 @@ usage:
   playbash doctor
   playbash -v, --version            # print version and exit
   playbash --bash-completion        # print bash completion script
+  playbash --libs                   # print the folder of playbash.sh and playbash-pkg.sh
 
 targets:
   comma-separated hosts and groups from ~/.config/playbash/inventory.json;
@@ -104,6 +106,7 @@ try {
       apply: {type: 'boolean', default: false},
       verbose: {type: 'boolean', default: false},
       'bash-completion': {type: 'boolean', default: false},
+      libs: {type: 'boolean', default: false},
       version: {type: 'boolean', short: 'v', default: false},
       help: {type: 'boolean', short: 'h', default: false}
     },
@@ -137,6 +140,11 @@ if (values['bash-completion']) {
 
 if (values.version) {
   process.stdout.write(`playbash ${VERSION}\n`);
+  process.exit(0);
+}
+
+if (values.libs) {
+  process.stdout.write(`${REMOTE_DIR}\n`);
   process.exit(0);
 }
 

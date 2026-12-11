@@ -600,9 +600,11 @@ passwordless rules can name them exactly; with `-y` they are `apt update`, `apt 
 `mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. `tests/run-tests.sh`
 holds the command lines to these with stub managers and a stub `sudo`.
 
-What stays in the dotfiles' `upd` and `cln`: their flags, the docker-ce restart and the AppArmor
-cleanup after an apt upgrade, and the fleet's own steps (tmux plugins, bun, pet, Docker pruning,
-Node versions).
+The fleet's `upd`, `cln`, and `dcm`, which run outside playbash too, source the helper and the steps
+through `playbash --libs`, which prints the installed package's `remote/` folder (ruled 2026-12-11),
+since the cutover stops installing `~/.local/libs`. What stays in the dotfiles' `upd` and `cln`:
+their flags, the docker-ce restart and the AppArmor cleanup after an apt upgrade, and the fleet's
+own steps (tmux plugins, bun, pet, Docker pruning, Node versions).
 
 The `weekly` example reports firmware updates (`fwupdmgr get-updates`, which exits 2 when there are
 none) and applies none, since a firmware update can ask to restart the machine. It runs no

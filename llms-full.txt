@@ -52,7 +52,7 @@ npm install -g playbash
 - `playbash hosts`: the inventory's hosts with their addresses, then its groups.
 - `playbash log [HOST] [PLAYBOOK] [--stats [--by-command]] [--prune AGE [--apply] [--verbose]]`: show the latest log with terminal escapes removed, or count or prune logs under `~/.cache/playbash/runs/`.
 - `playbash doctor`: check this machine's SSH setup, inventory, and playbooks, and each host's reach, `zstd`, and local additions.
-- `playbash -v` prints the version; `playbash --bash-completion` prints the completion script.
+- `playbash -v` prints the version; `playbash --bash-completion` prints the completion script; `playbash --libs` prints the installed package's `remote/` folder, which holds `playbash.sh`, `playbash-pkg.sh`, and the PTY wrapper.
 
 `{host}` in a `put`, `get`, or `push` path expands for each target; a target without the file is skipped.
 
@@ -76,7 +76,7 @@ Every run stages three files in `~/.cache/playbash-staging/`: `playbash-wrap.py`
 - `PLAYBASH_REPORT`: the JSON-lines report file the helpers append to.
 - `PLAYBASH_HOST`: the target's name.
 
-A playbook run by hand finds the helper at the same default path on any host playbash has reached; with `PLAYBASH_REPORT` unset, the helpers print events to stderr.
+A playbook run by hand finds the helper at the same default path on any host playbash has reached; with `PLAYBASH_REPORT` unset, the helpers print events to stderr. A script `playbash` doesn't run, such as a cron job or a maintenance command on a host with the package installed, sources the package's own copies: `source "$(playbash --libs)/playbash.sh"`.
 
 ## Playbook helper: playbash.sh
 
