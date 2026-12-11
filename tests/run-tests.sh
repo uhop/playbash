@@ -357,7 +357,41 @@ out=$(playbash doctor || true)
 check 'with no playbooks of its own, doctor is fine' matches "$out" '✓ playbooks +none of your own; bundled: hello, sample$'
 mv "$work/greet.away" "$HOME/.local/bin/playbash-greet"
 
+printf '=== a host whose login shell is zsh ===\n'
+# A stock Mac's login shell is zsh, which runs every command playbash sends there.
+if zsh_bin=$(command -v zsh); then
+  mkdir -p "$work/zshbin" "$HOSTS_DIR/zown/.local/bin" "$HOSTS_DIR/zbare/.local/bin" "$work/ztree"
+  sed "s|exec sh -c|exec $zsh_bin -c|" "$work/hostbin/ssh" >|"$work/zshbin/ssh"
+  chmod +x "$work/zshbin/ssh"
+  check 'the fake host runs commands under zsh' grep -qF "exec $zsh_bin -c" "$work/zshbin/ssh"
+  on_zsh_hosts() {
+    local cmd=$1
+    shift
+    (export PATH="$work/zshbin:$PATH" && time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@" 2>|"$work/stderr")
+  }
+  greet "$HOSTS_DIR/zown/.local/bin" 'the host'
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "ztree ran from $(basename "$(dirname "$0")")"' >|"$work/ztree/main.sh"
+  chmod +x "$work/ztree/main.sh"
+  inventory '{"zown": "zown", "zbare": "zbare"}'
+  out=$(on_zsh_hosts run zown greet || true)
+  check 'zsh runs the host'"'"'s own playbook' matches "$out" 'greet: the host on zown'
+  check 'after staging the helper there' same_as_package zown playbash.sh
+  out=$(on_zsh_hosts run zbare greet || true)
+  check 'and pushes this machine'"'"'s copy' matches "$out" 'greet: this machine on zbare'
+  out=$(on_zsh_hosts push zbare "$work/ztree" || true)
+  check 'and a directory playbook' matches "$out" 'ztree ran from ztree'
+  out=$(on_zsh_hosts exec zbare -- echo exec-ran || true)
+  check 'exec runs under it' matches "$out" 'exec-ran'
+  command rm -f "$HOSTS_DIR/zbare/.cache/playbash-staging/playbash-wrap.py"
+  out=$(on_zsh_hosts exec zbare -- echo exec-ran || true)
+  check 'and stages a lost wrapper again' matches "$out" 'exec-ran'
+  check 'leaving no temporary file' bash -c '! find "$1" -name ".*" -type f | grep -q .' _ "$HOSTS_DIR/zbare/.cache/playbash-staging"
+else
+  printf '  skip zsh is not installed\n'
+fi
+
 printf '=== a path on @self ===\n'
+inventory '{"inst": "inst"}'
 pushed="$work/pushed"
 mkdir -p "$pushed/tree" "$pushed/inst"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "hello ran on $PLAYBASH_HOST"' >|"$pushed/hello.sh"

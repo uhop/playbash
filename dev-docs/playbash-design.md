@@ -414,6 +414,13 @@ For each `(playbook, host)`:
 
 The ssh master is left to `ControlPersist`.
 
+Every command line the runner sends runs under the target user's login shell, zsh on a stock Mac and
+usually bash on Linux, so the lines stay within what POSIX `sh` and zsh both read: no globs (zsh's
+no-match error stops a command, which is why doctor's listing goes through `sh -c`) and no reliance
+on word splitting. `tests/run-tests.sh` sends the run, push, `exec`, staging, and sidecar lines to a
+fake host running `sh`, and to one running zsh when zsh is installed; `put` and `get` it runs on
+`@self` only.
+
 A non-zero exit from the playbook is a hard failure. Warnings and suggested actions are _always_
 communicated through the sidecar, never through exit codes — this is the explicit lesson from the
 original ansible discussion.
