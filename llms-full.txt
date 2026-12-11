@@ -17,6 +17,8 @@
 
 ```bash
 npm install -g playbash
+# or
+brew install uhop/tap/playbash
 ```
 
 `playbash --bash-completion` prints a bash completion script: `eval "$(playbash --bash-completion)"` in `~/.bashrc`.

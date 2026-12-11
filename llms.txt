@@ -16,6 +16,8 @@
 
 ```bash
 npm install -g playbash
+# or
+brew install uhop/tap/playbash
 ```
 
 ## Commands

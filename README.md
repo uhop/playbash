@@ -27,6 +27,12 @@ Why it might be for you:
 npm install -g playbash
 ```
 
+Or install it with Homebrew:
+
+```bash
+brew install uhop/tap/playbash
+```
+
 `playbash` needs Node.js 22.15 or later, `ssh`, and `tar` on the machine you run it from, and bash
 (3.2 or later, so the bash every Mac ships works) and Python 3 on each target. It runs on Linux and
 macOS.
@@ -60,7 +66,7 @@ macOS.
    the bundled one, and playbash pushes it to a host that has none of its own:
 
    ```bash
-   cp "$(npm root -g)/playbash/examples/daily" ~/.local/bin/playbash-daily
+   cp "$(playbash --libs)/../examples/daily" ~/.local/bin/playbash-daily
    ```
 
 ## Usage
