@@ -54,7 +54,11 @@ playbash log   [path]
 resolved target uses the live rectangle; multiple targets switch to a status board with parallel
 runs and a focused-host live view.
 
-`<playbook>` resolves to `~/.local/bin/playbash-<playbook>` on the target host.
+`<playbook>` resolves to `~/.local/bin/playbash-<playbook>` on the target host. Where the target has
+none, playbash pushes this machine's copy: the user's `~/.local/bin/playbash-<playbook>`, else the
+package's bundled `examples/<playbook>` (since 4.0.0), so the examples run with nothing installed.
+`playbash list` prints every name this machine can push, a bundled one marked `(bundled)`, and the
+user's own copy hides a bundled example of the same name.
 
 `debug` is equivalent to `run` with the rectangle disabled (`-n 0`) and `info` events surfaced in
 the summary — use it when you want to see everything.
@@ -381,12 +385,13 @@ For each `(playbook, host)`:
 2. **Ask the host.** The playbook is `~/.local/bin/playbash-foo` on the target. The command line
    checks that it and the staged wrapper exist before `exec python3`, and answers with the wrapper's
    own `__playbash_wrap_noexec` line when either is missing. On that line the runner pushes this
-   machine's copy (upload mode) and runs again in the same slot, and the status line marks the host
-   `(pushed)`. A host with its own playbook pays nothing more; a host without it pays one extra ssh
-   round trip before the push. `exec` needs only the wrapper and stages it through a local cache
-   with no probe; its command line checks the file, and a host that lost it gets it again on the
-   same line. Until 3.9.0, membership in `all` decided this, and a host in `all` without the
-   playbook was skipped. An `@self` run uses this machine's own copy, and stages the wrapper and the
+   machine's copy, the user's or else the bundled example (`findPlaybook` in `src/playbooks.js`), in
+   upload mode and runs again in the same slot, and the status line marks the host `(pushed)`. A
+   host with its own playbook pays nothing more; a host without it pays one extra ssh round trip
+   before the push. `exec` needs only the wrapper and stages it through a local cache with no probe;
+   its command line checks the file, and a host that lost it gets it again on the same line. Until
+   3.9.0, membership in `all` decided this, and a host in `all` without the playbook was skipped. An
+   `@self` run uses this machine's own copy, in the same order, and stages the wrapper and the
    helper in this machine's `~/.cache/playbash-staging/` as a remote run does, so a hand run finds
    the helper here too; there a missing playbook is an error (`no script`), not a push. A path,
    given to `push` or as `run`'s and `debug`'s playbook, runs in place on `@self` (since 3.9.2): a
@@ -693,10 +698,11 @@ src/
   staging.js                # staging the wrapper, helper, and pushed playbooks; BatchMode ssh
   runner.js                 # execution pipeline: spawn, tee, sidecar, fan-out
   transfer.js               # put/get file transfer (ssh; a local sh for @self)
-  commands.js               # list, hosts, log, __complete-targets, --bash-completion
+  commands.js               # list, hosts, log, __complete-targets/-playbooks, --bash-completion
   doctor.js                 # `playbash doctor` env + per-host diagnostic
   errors.js                 # die() — exit with a user-facing error message
   paths.js                  # shared path constants (LOG_DIR, PLAYBOOK_DIR, etc.)
+  playbooks.js              # a name's playbook here: the user's, else the bundled example
   shell-escape.js           # shellQuote / shellQuotePath for remote command lines
   subprocess.js             # run(): short-lived subprocess helper (doctor, probes)
   ssh-config.js             # parseHostNames(): walk ~/.ssh/config + Includes
@@ -705,7 +711,7 @@ remote/
   playbash.sh               # helper API a playbook sources on its host
   playbash-wrap.py          # Python PTY wrapper a run starts on its host
 examples/
-  hello                     # sample playbook
+  hello                     # sample playbook; a name falls back to the examples
   sample                    # sample playbook
 tests/
   run-tests.sh              # the suite (`npm test`)

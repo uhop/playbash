@@ -11,7 +11,7 @@
 //        - ssh-agent has at least one key loaded (best-effort: macOS
 //          keychain may bypass this)
 //        - inventory file present and parseable
-//        - ~/.local/bin/playbash-* are executable
+//        - ~/.local/bin/playbash-* are executable, and which bundled examples run
 //        - playbash.sh and playbash-wrap.py exist locally
 //        - python3 on PATH (needed for the wrapper on the operator side
 //          when running @self)
@@ -49,6 +49,7 @@ import {shellQuote} from './shell-escape.js';
 import {parseHostNames} from './ssh-config.js';
 import {run} from './subprocess.js';
 import {localHasZstd, refreshHostZstd} from './capabilities.js';
+import {listPlaybooks} from './playbooks.js';
 
 // Lists a host's local additions as `ok NAME` or `bad NAME` (does not parse).
 // Through sh, so a zsh login shell's no-match error never decides it.
@@ -285,14 +286,16 @@ async function checkEnv() {
     );
   }
 
-  // Local playbooks
-  let entries = [];
+  // Local playbooks: the user's own must be executable; a bundled example
+  // runs for a name the user has no copy of.
+  let playbooks = [];
   try {
-    entries = readdirSync(PLAYBOOK_DIR);
+    playbooks = listPlaybooks();
   } catch {}
-  const playbooks = entries.filter(f => f.startsWith(PLAYBOOK_PREFIX) && !f.endsWith('.js'));
+  const own = playbooks.filter(p => !p.bundled).map(p => `${PLAYBOOK_PREFIX}${p.name}`);
+  const bundled = playbooks.filter(p => p.bundled).map(p => p.name);
   const nonExec = [];
-  for (const f of playbooks) {
+  for (const f of own) {
     try {
       const st = statSync(join(PLAYBOOK_DIR, f));
       if (!st.isFile() || (st.mode & 0o111) === 0) nonExec.push(f);
@@ -300,16 +303,8 @@ async function checkEnv() {
       nonExec.push(f);
     }
   }
-  if (playbooks.length === 0) {
-    checks.push(
-      result(
-        'playbooks',
-        'warn',
-        `no playbooks under ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}*`,
-        `write one as ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}<name>`
-      )
-    );
-  } else if (nonExec.length > 0) {
+  const alsoBundled = bundled.length > 0 ? `; bundled: ${bundled.join(', ')}` : '';
+  if (nonExec.length > 0) {
     checks.push(
       result(
         'playbooks',
@@ -318,8 +313,19 @@ async function checkEnv() {
         `run \`chmod +x ${nonExec.map(f => join(PLAYBOOK_DIR, f)).join(' ')}\``
       )
     );
+  } else if (own.length > 0) {
+    checks.push(result('playbooks', 'ok', `${own.length} found, all executable${alsoBundled}`));
+  } else if (bundled.length > 0) {
+    checks.push(result('playbooks', 'ok', `none of your own${alsoBundled}`));
   } else {
-    checks.push(result('playbooks', 'ok', `${playbooks.length} found, all executable`));
+    checks.push(
+      result(
+        'playbooks',
+        'warn',
+        `no playbooks under ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}*`,
+        `write one as ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}<name>`
+      )
+    );
   }
 
   // playbash.sh helper library

@@ -22,14 +22,8 @@ import {basename as pathBasename, join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
-import {
-  HELPER_LIB,
-  PLAYBOOK_DIR,
-  PLAYBOOK_PREFIX,
-  PTY_WRAPPER,
-  STAGING_DIR,
-  STAGING_DIR_LOCAL
-} from './paths.js';
+import {HELPER_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
+import {requirePlaybook} from './playbooks.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
@@ -230,11 +224,10 @@ function libFileDescriptors() {
 // containing /). Returns the remote filename used in the staging dir so the
 // caller can construct the full remote path.
 export async function stagePlaybookFiles(address, hostName, playbookName, customLocalPath) {
-  const playbookLocalPath =
-    customLocalPath || join(PLAYBOOK_DIR, `${PLAYBOOK_PREFIX}${playbookName}`);
-  if (!existsSync(playbookLocalPath)) {
-    throw new Error(`playbook not found locally: ${playbookLocalPath}`);
+  if (customLocalPath && !existsSync(customLocalPath)) {
+    throw new Error(`playbook not found locally: ${customLocalPath}`);
   }
+  const playbookLocalPath = customLocalPath || requirePlaybook(playbookName);
   const playbookContent = readFileSync(playbookLocalPath);
   const remoteName = customLocalPath ? pathBasename(customLocalPath) : `playbash-${playbookName}`;
 

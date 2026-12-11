@@ -321,6 +321,42 @@ check 'no staging left a temporary file' bash -c \
   '! find "$@" -path "*/playbash-staging/.*" | grep -q .' _ "$HOSTS_DIR" "$HOME/.cache"
 check 'no host left an empty log' bash -c '! find "$1" -name "*.log" -empty | grep -q .' _ "$HOME/.cache/playbash/runs"
 
+printf '=== a name falls back to the bundled example ===\n'
+# examples/hello prints "hello from <host>"; the copies below print whose they are.
+mine() { printf '%s\n' '#!/usr/bin/env bash' "echo \"hello: $2\"" >|"$1/playbash-hello" && chmod +x "$1/playbash-hello"; }
+mkdir -p "$HOSTS_DIR/fresh/.local/bin"
+mine "$HOSTS_DIR/inst/.local/bin" "the host's own"
+inventory '{"inst": "inst", "fresh": "fresh"}'
+out=$(on_hosts run fresh hello || true)
+check 'neither the host nor this machine has it: the bundled example runs' matches "$out" '^hello from '
+check 'pushed, and the run succeeds' bash -c 'grep -q "✓ fresh hello in .*(pushed)" "$1"' _ "$work/stderr"
+out=$(on_hosts run inst hello || true)
+check 'the host'"'"'s own copy still runs first' matches "$out" "hello: the host's own"
+out=$(unset PLAYBASH_LIBS && on_hosts run @self hello || true)
+check '@self runs the bundled example too' matches "$out" '^hello from '
+out=$(playbash list)
+check 'list names it as bundled' has_line "$out" 'hello  (bundled)'
+check 'beside this machine'"'"'s own' has_line "$out" 'greet'
+check 'completion offers both' bash -c \
+  'for n in greet hello sample; do grep -qxF -- "$n" <<<"$1" || exit 1; done' _ "$(playbash __complete-playbooks)"
+out=$(playbash doctor || true)
+check 'doctor names the bundled ones' matches "$out" '✓ playbooks +1 found, all executable; bundled: hello, sample$'
+mine "$HOME/.local/bin" "this machine's"
+out=$(on_hosts run fresh hello || true)
+check 'this machine'"'"'s copy wins over the bundled one' matches "$out" "hello: this machine's"
+out=$(unset PLAYBASH_LIBS && on_hosts run @self hello || true)
+check 'on @self as well' matches "$out" "hello: this machine's"
+check 'and list shows it as its own' has_line "$(playbash list)" 'hello'
+command rm -f "$HOME/.local/bin/playbash-hello"
+on_hosts run fresh nosuch >/dev/null || true
+check 'a name found nowhere is a failure' said 'playbook "nosuch" not found'
+check 'and so is .., which names a folder of the package' fails playbash run @self ..
+check 'with the same message' said 'playbook ".." not found'
+mv "$HOME/.local/bin/playbash-greet" "$work/greet.away"
+out=$(playbash doctor || true)
+check 'with no playbooks of its own, doctor is fine' matches "$out" '✓ playbooks +none of your own; bundled: hello, sample$'
+mv "$work/greet.away" "$HOME/.local/bin/playbash-greet"
+
 printf '=== a path on @self ===\n'
 pushed="$work/pushed"
 mkdir -p "$pushed/tree" "$pushed/inst"

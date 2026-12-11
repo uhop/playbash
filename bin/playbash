@@ -15,6 +15,7 @@ import {
 } from '../src/runner.js';
 import {
   cmdBashCompletion,
+  cmdCompletePlaybooks,
   cmdCompleteTargets,
   cmdHosts,
   cmdList,
@@ -69,7 +70,8 @@ targets:
   "-name" removes a host or a group (anywhere but first), and "@self" adds
   this machine, which every other name skips; every run stages the wrapper
   and the helper in ~/.cache/playbash-staging, and a host without the
-  playbook gets this machine's copy pushed
+  playbook gets this machine's copy pushed: ~/.local/bin/playbash-<name>,
+  else the bundled example of that name (see playbash list)
 
 options:
   -n, --lines N      live output rectangle height (default 5; exec defaults to 0)
@@ -317,6 +319,11 @@ switch (command) {
   case '__complete-targets': {
     // Hidden helper for the bash completion script. Not in USAGE.
     cmdCompleteTargets();
+    break;
+  }
+  case '__complete-playbooks': {
+    // Hidden helper for the bash completion script. Not in USAGE.
+    cmdCompletePlaybooks();
     break;
   }
   case 'run':

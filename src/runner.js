@@ -64,7 +64,8 @@ import {
   stagePlaybookDir,
   stagePlaybookFiles
 } from './staging.js';
-import {LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX, STAGING_DIR} from './paths.js';
+import {LOG_DIR, PLAYBOOK_PREFIX, STAGING_DIR} from './paths.js';
+import {requirePlaybook} from './playbooks.js';
 import {die} from './errors.js';
 import {shellQuotePath} from './shell-escape.js';
 import {run} from './subprocess.js';
@@ -1065,13 +1066,7 @@ async function prepareRemoteJob({
 // siblings through $0; a file without its exec bit runs by its #! line, as
 // the executable copy push mode stages on a remote host would.
 function localPlaybookCommand({playbook, customPath, customPathKind, hostName}) {
-  if (!customPath) {
-    const playbookPath = join(PLAYBOOK_DIR, `${PLAYBOOK_PREFIX}${playbook}`);
-    if (!existsSync(playbookPath)) {
-      throw new Error(`local playbook not found: ${playbookPath}`);
-    }
-    return [playbookPath];
-  }
+  if (!customPath) return [requirePlaybook(playbook)];
   const path = resolve(expandTemplate(customPath, {host: hostName}));
   const kind = customPathKind ?? validateCustomPlaybookPath(path);
   if (kind === 'dir') return [join(path, 'main.sh')];

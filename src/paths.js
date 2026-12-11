@@ -8,10 +8,12 @@ import {fileURLToPath} from 'node:url';
 export const PLAYBOOK_DIR = join(homedir(), '.local', 'bin');
 export const PLAYBOOK_PREFIX = 'playbash-';
 
-// Files the package ships: the remote side it stages, and the completion script.
+// Files the package ships: the remote side it stages, the completion script,
+// and the example playbooks a name falls back to.
 export const HELPER_LIB = fileURLToPath(new URL('../remote/playbash.sh', import.meta.url));
 export const PTY_WRAPPER = fileURLToPath(new URL('../remote/playbash-wrap.py', import.meta.url));
 export const COMPLETION_SCRIPT = fileURLToPath(new URL('./completion.bash', import.meta.url));
+export const EXAMPLES_DIR = fileURLToPath(new URL('../examples/', import.meta.url));
 
 // Host-local playbook additions (`playbash_local` in playbash.sh): on each
 // machine only, like the inventory. The second form is the literal `~` path

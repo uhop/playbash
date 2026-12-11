@@ -203,15 +203,8 @@ _playbash() {
           compopt -o filenames 2>/dev/null
           return
         fi
-        # Playbook name — glob ~/.local/bin/playbash-* and strip the prefix.
-        local playbooks=()
-        local p
-        for p in "$HOME"/.local/bin/playbash-*; do
-          [[ -e "$p" ]] || continue
-          [[ "$p" == *.js ]] && continue
-          playbooks+=( "${p##*/playbash-}" )
-        done
-        COMPREPLY=( $(compgen -W "${playbooks[*]}" -- "$cur") )
+        # Playbook name: the user's and the bundled examples, from playbash.
+        COMPREPLY=( $(compgen -W "$(playbash __complete-playbooks 2>/dev/null)" -- "$cur") )
         return
       fi
       ;;

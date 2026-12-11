@@ -15,6 +15,7 @@ import {COLOR, sanitizeForRect, stripAnsi} from './render.js';
 import {die} from './errors.js';
 import {isSelfAddress, loadInventory} from './inventory.js';
 import {COMPLETION_SCRIPT, LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX} from './paths.js';
+import {listPlaybooks} from './playbooks.js';
 
 // --- log ---
 
@@ -333,26 +334,31 @@ export function cmdLogPrune(hostArg, commandArg, ageStr, apply, verbose) {
 
 // --- list ---
 
-export function cmdList() {
-  let entries;
+function playbooksOrDie() {
   try {
-    entries = readdirSync(PLAYBOOK_DIR);
+    return listPlaybooks();
   } catch (err) {
-    die(`cannot read ${PLAYBOOK_DIR}: ${err.message}`);
+    die(`cannot list playbooks: ${err.message}`);
   }
-  // Playbooks are `playbash-<name>` (no extension). Defensive: ignore
-  // any `.js` file that happens to share the prefix.
-  const playbooks = entries
-    .filter(f => f.startsWith(PLAYBOOK_PREFIX) && !f.endsWith('.js'))
-    .map(f => f.slice(PLAYBOOK_PREFIX.length))
-    .sort();
+}
+
+export function cmdList() {
+  const playbooks = playbooksOrDie();
   if (playbooks.length === 0) {
     process.stderr.write(
       `no playbooks found in ${PLAYBOOK_DIR} (looking for ${PLAYBOOK_PREFIX}*) — run 'playbash doctor' to diagnose\n`
     );
     return;
   }
-  for (const p of playbooks) process.stdout.write(`${p}\n`);
+  for (const {name, bundled} of playbooks) {
+    process.stdout.write(bundled ? `${name}  (bundled)\n` : `${name}\n`);
+  }
+}
+
+// Hidden helper called by the bash completion script: every playbook name,
+// one per line.
+export function cmdCompletePlaybooks() {
+  for (const {name} of playbooksOrDie()) process.stdout.write(`${name}\n`);
 }
 
 // --- hosts ---
