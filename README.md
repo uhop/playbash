@@ -120,6 +120,15 @@ Full documentation is in the **[wiki](https://github.com/uhop/playbash/wiki)**: 
 [sudo and doas guide](https://github.com/uhop/playbash/wiki/Passwordless-sudo-and-doas) for
 unattended updates.
 
+## Release notes
+
+- 4.0.0 _First release as a package of its own: installs from npm, ships `daily`, `weekly`, and
+  `clean` playbooks for every common package manager, and needs nothing installed on targets.
+  Breaking: a stricter inventory name rule and a new default path for the helper._
+
+For the details and the earlier versions, see the
+[release notes](https://github.com/uhop/playbash/wiki/Release-notes).
+
 ## License
 
 BSD-3-Clause
