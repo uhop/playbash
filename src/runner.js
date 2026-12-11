@@ -338,8 +338,9 @@ export async function probeConnectivity(targets) {
 //
 // All this function does is build the remote shell command line.
 //
-// Trust split: `reportPath` (randomBytes hex), `hostName` (validated
-// against [a-zA-Z0-9._-]), `cols`/`rows` (integers), `libs` (constant or
+// Trust split: `reportPath` (randomBytes hex), `hostName` (an inventory
+// name, which `checkName` in inventory.js limits to [a-zA-Z0-9._-]),
+// `cols`/`rows` (integers), `libs` (constant or
 // null), `wrapperPath` (the constant `${STAGING_DIR}/playbash-wrap.py`)
 // are all trusted and emitted raw.
 // `playbookPath` is the one field that can carry operator-supplied bytes

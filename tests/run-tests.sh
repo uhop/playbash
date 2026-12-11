@@ -104,6 +104,15 @@ check '@self in a group is an error' fails load
 check 'the error says where @self works' said '@self works on the command line only'
 inventory '{"all": ["a"], "b": {"address": "b.example"}}'
 check 'the object form of a host entry still works' test "$(addresses b)" = b.example
+inventory '{"all": ["web 1"]}'
+check 'a name with a space is an error' fails load
+check 'the error gives the rule' said 'a name holds only letters, digits'
+inventory '{"all": [".."]}'
+check 'so is a name of dots, which would be a log folder'"'"'s parent' fails load
+inventory '{"x;y": "x.example"}'
+check 'and a host key with a shell character' fails load
+inventory '{"all": ["web-1.example_2", "_db"]}'
+check 'letters, digits, ".", "_", and "-" are fine' test "$(resolve all)" = web-1.example_2,_db
 
 printf '=== names outside the inventory ===\n'
 inventory '{"linux": ["a", "b"], "all": ["linux"]}'

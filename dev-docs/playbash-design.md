@@ -95,8 +95,10 @@ A value in the top-level object is one of:
   `port`, ...) is informational; ssh-side overrides should live in `~/.ssh/config`. A `managed` key
   is an error since 3.7.0, with a message that says to delete the entry.
 
-A name must be non-empty, hold no comma, and start with neither `-` nor `@`, so it survives the
-command line.
+A name holds only letters, digits, `.`, `_`, and `-`, and starts with a letter, a digit, or `_`
+(since 4.0.0; until then any name without a comma or a leading `-` or `@`). So it survives the
+command line, a remote command line (`PLAYBASH_HOST`), and a log path, where `..` would name a
+folder's parent.
 
 **No group means anything to playbash, `all` included.** From 3.7.0 to 3.8.0, `all` was the fleet:
 required whenever the inventory named a host, with its hosts assumed to have the playbooks chezmoi
@@ -730,8 +732,9 @@ its child. `GIT_PAGER` is needed because git's `core.pager` (`delta` in these do
 host sets it; the dotfiles set none.
 
 The wrapper is a small script, staged on every run alongside `playbash.sh`. The runner builds the
-remote command line as plain string interpolation — host names are validated against
-`[a-zA-Z0-9._-]`, playbook names against the same regex — so injection is not a concern.
+remote command line as plain string interpolation — inventory names and playbook names keep to
+`[a-zA-Z0-9._-]` (the inventory's `checkName` since 4.0.0, and `bin/playbash` for playbook names),
+so injection is not a concern.
 
 ## Repository layout
 

@@ -38,6 +38,7 @@ npm install -g playbash
 - An array of strings is a group. A member names a group or a host; `-name` removes a host or a group wherever it stands. A member that names no group is a host whose address is its name.
 - A string is a host's address, needed only when it differs from the name. An object with `address` is the same.
 - A group may name any group anywhere in the file; a cycle is an error, and removing an unknown name is an error.
+- A name holds only letters, digits, `.`, `_`, and `-`, and starts with a letter, a digit, or `_`.
 - On the command line, targets follow the same rules: `all,-web2`, `linux,@self`. `@self` is this machine, run locally with no SSH; any other name for this machine is skipped. A group can't name `@self`.
 
 ## Commands

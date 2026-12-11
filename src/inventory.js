@@ -101,12 +101,16 @@ export function loadInventory() {
   };
 }
 
-// Commas split a target list, a leading `-` removes, and `@self` is a command-line word.
+// A name reaches remote command lines (PLAYBASH_HOST) and log paths unquoted, so it
+// keeps to a fixed set: no comma (a target-list separator), no leading `-` (a removal)
+// or `@` (`@self`), and no leading `.`, which `..` would turn into a log folder's parent.
+const NAME_RE = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
+
 function checkName(name, where) {
-  if (!name || name.includes(',') || name.startsWith('-') || name.startsWith('@')) {
+  if (!NAME_RE.test(name)) {
     die(
-      `${where}: a name must be non-empty, hold no comma, and start with neither "-" nor "@"` +
-        ' (@self works on the command line only)'
+      `${where}: a name holds only letters, digits, ".", "_", and "-", and starts with a` +
+        ' letter, a digit, or "_" (@self works on the command line only)'
     );
   }
 }

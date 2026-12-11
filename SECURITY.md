@@ -69,8 +69,8 @@ with `AV:N` is rescored, and its finding still counts.
 ## Hardening already shipped
 
 - The live view and `playbash log` remove terminal escape sequences other than colors.
-- Playbook names are checked against a fixed character set, and paths in a remote command line are
-  quoted.
+- Host, group, and playbook names are checked against a fixed character set, and paths in a remote
+  command line are quoted.
 - Every SSH call runs with `BatchMode=yes`, so no SSH prompt reaches a host's output.
 - The `--sudo` password stays in memory: a run types it into a host's `sudo` or `doas` prompt, and
   `put` and `get` hand it to that host's `sudo -S` on standard input.
