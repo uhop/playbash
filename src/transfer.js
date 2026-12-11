@@ -1,4 +1,4 @@
-// share/playbash/transfer.js — `playbash put` / `playbash get` file transfer.
+// src/transfer.js — `playbash put` / `playbash get` file transfer.
 //
 // User-facing single-file and tar-based directory transfer with the same
 // fan-out, status-board, and offline-detection UX as the playbook commands.

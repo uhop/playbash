@@ -1,4 +1,4 @@
-// share/playbash/commands.js — small standalone subcommand implementations.
+// src/commands.js — small standalone subcommand implementations.
 //
 // Each function here implements one of the simple `playbash <verb>`
 // subcommands that doesn't need the runner machinery: `list`, `hosts`,
@@ -9,13 +9,12 @@
 // entry point file can stay focused on argv → dispatch.
 
 import {readFileSync, readdirSync, statSync, unlinkSync, rmdirSync, writeSync} from 'node:fs';
-import {homedir} from 'node:os';
 import {join} from 'node:path';
 
 import {COLOR, sanitizeForRect, stripAnsi} from './render.js';
 import {die} from './errors.js';
 import {isSelfAddress, loadInventory} from './inventory.js';
-import {LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX} from './paths.js';
+import {COMPLETION_SCRIPT, LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX} from './paths.js';
 
 // --- log ---
 
@@ -421,13 +420,10 @@ export function cmdCompleteTargets() {
 // The script itself lives in completion.bash alongside the other playbash
 // modules — a plain bash file editable with full IDE support.
 export function cmdBashCompletion() {
-  const script = readFileSync(
-    join(homedir(), '.local', 'share', 'playbash', 'completion.bash'),
-    'utf8'
-  );
+  const script = readFileSync(COMPLETION_SCRIPT, 'utf8');
   // Sync write to fd 1: command substitution (`eval "$(playbash
   // --bash-completion)"`) sees stdout as a pipe, where Node's
-  // process.stdout.write is async. The caller in executable_playbash
+  // process.stdout.write is async. The caller in bin/playbash
   // exits with process.exit(0) right after, which can truncate the
   // script mid-`[[` and break the eval'd source.
   writeSync(1, script);

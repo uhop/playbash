@@ -1,0 +1,51 @@
+{
+  "name": "playbash",
+  "version": "3.9.2",
+  "description": "Run bash playbooks on many hosts over ssh, with a live status board, a log per host, and a summary of what needs attention.",
+  "type": "module",
+  "bin": {
+    "playbash": "./bin/playbash"
+  },
+  "scripts": {
+    "test": "bash tests/run-tests.sh",
+    "lint": "prettier --check .",
+    "lint:fix": "prettier --write ."
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/uhop/playbash.git"
+  },
+  "keywords": [
+    "ssh",
+    "bash",
+    "playbook",
+    "fleet",
+    "remote",
+    "automation",
+    "system-maintenance",
+    "updates",
+    "cli"
+  ],
+  "author": "Eugene Lazutkin <eugene.lazutkin@gmail.com> (https://www.lazutkin.com/)",
+  "license": "BSD-3-Clause",
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/uhop"
+  },
+  "bugs": {
+    "url": "https://github.com/uhop/playbash/issues"
+  },
+  "homepage": "https://github.com/uhop/playbash#readme",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "files": [
+    "bin",
+    "src",
+    "remote",
+    "examples"
+  ],
+  "devDependencies": {
+    "prettier": "^3.10.2"
+  }
+}

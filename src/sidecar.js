@@ -1,4 +1,4 @@
-// share/playbash/sidecar.js — sidecar JSON-lines parsing, per-host summary
+// src/sidecar.js — sidecar JSON-lines parsing, per-host summary
 // rendering, and cross-host event aggregation.
 //
 // Imports COLOR from ./render.js so the rendered summary uses the same

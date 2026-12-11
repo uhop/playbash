@@ -1,4 +1,4 @@
-// share/playbash/shell-escape.js — POSIX shell-quoting helpers.
+// src/shell-escape.js — POSIX shell-quoting helpers.
 //
 // playbash constructs remote shell command lines by template-literal
 // interpolation: `sshRun(address, \`mkdir -p ${p} && cat > ${p}\`)`. When

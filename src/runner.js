@@ -1,4 +1,4 @@
-// share/playbash/runner.js — playbook execution machinery.
+// src/runner.js — playbook execution machinery.
 //
 // Everything that actually spawns a child process and surfaces its output
 // to the user lives here:
@@ -19,7 +19,7 @@
 //   - validateCustomPlaybookPath: slash-convention path validator.
 //   - expandTemplate: tiny per-host template substitution.
 //
-// The dispatcher in executable_playbash imports {runRemote, runLocally,
+// The dispatcher in bin/playbash imports {runRemote, runLocally,
 // runFanout, probeConnectivity, validateCustomPlaybookPath, expandTemplate}.
 
 import {spawn} from 'node:child_process';

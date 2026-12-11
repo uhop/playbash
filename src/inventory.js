@@ -1,4 +1,4 @@
-// share/playbash/inventory.js — inventory loading, target resolution, self detection.
+// src/inventory.js — inventory loading, target resolution, self detection.
 //
 // Pure(ish) module: no UI, no spawning. Throws via die() on user errors
 // (invalid JSON, unknown groups, etc.) which exits with the same exit

@@ -1,4 +1,4 @@
-// share/playbash/subprocess.js — tiny short-lived-subprocess helper.
+// src/subprocess.js — tiny short-lived-subprocess helper.
 //
 // `run(cmd, args, {timeoutMs})` spawns a child, captures its stdout/stderr
 // as strings, and resolves with `{code, stdout, stderr, timedOut, error?}`.

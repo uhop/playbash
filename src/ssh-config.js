@@ -1,4 +1,4 @@
-// share/playbash/ssh-config.js — minimal ssh_config(5) parser.
+// src/ssh-config.js — minimal ssh_config(5) parser.
 //
 // Walks ~/.ssh/config plus any Include'd files and returns the set of
 // literal Host names defined in them. Wildcard patterns (`*`, `?`) are

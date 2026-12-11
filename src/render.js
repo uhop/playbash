@@ -1,4 +1,4 @@
-// share/playbash/render.js — terminal rendering primitives.
+// src/render.js — terminal rendering primitives.
 //
 // Everything that draws to the user's terminal lives here:
 //   - ANSI sanitizer (strips terminal-hostile escapes, keeps SGR/colors)

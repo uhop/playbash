@@ -1,16 +1,7 @@
 #!/usr/bin/env node
-// playbash — run bash playbooks on remote hosts.
-//
-// Entry point: argument parsing, dispatcher, single-host and fan-out
-// run pipelines, and the list/hosts/log subcommands. Rendering, inventory,
-// and sidecar handling live in sibling modules:
-//
-//   playbash-render.js    — Rectangle, StatusBoard, COLOR, sanitizer
-//   playbash-inventory.js — load/resolve/group/self
-//   playbash-sidecar.js   — parse, per-host summary, cross-host aggregation
-//   playbash-staging.js   — wrapper staging for vanilla hosts, BatchMode ssh
+// playbash — run bash playbooks on remote hosts: argument parsing and dispatch.
 
-import {openSync, closeSync, readSync, writeSync} from 'node:fs';
+import {openSync, closeSync, readFileSync, readSync, writeSync} from 'node:fs';
 import {parseArgs} from 'node:util';
 import {basename} from 'node:path';
 import {execSync} from 'node:child_process';
@@ -21,7 +12,7 @@ import {
   runLocally,
   runRemote,
   validateCustomPlaybookPath
-} from '../share/playbash/runner.js';
+} from '../src/runner.js';
 import {
   cmdBashCompletion,
   cmdCompleteTargets,
@@ -30,17 +21,12 @@ import {
   cmdLog,
   cmdLogPrune,
   cmdLogStats
-} from '../share/playbash/commands.js';
-import {cmdGet, cmdPut} from '../share/playbash/transfer.js';
-import {die} from '../share/playbash/errors.js';
-import {COLOR} from '../share/playbash/render.js';
-import {
-  filterSelf,
-  isSelfAddress,
-  loadInventory,
-  resolveTargets
-} from '../share/playbash/inventory.js';
-import {runDoctor} from '../share/playbash/doctor.js';
+} from '../src/commands.js';
+import {cmdGet, cmdPut} from '../src/transfer.js';
+import {die} from '../src/errors.js';
+import {COLOR} from '../src/render.js';
+import {filterSelf, isSelfAddress, loadInventory, resolveTargets} from '../src/inventory.js';
+import {runDoctor} from '../src/doctor.js';
 
 // Hard dependencies: playbash spawns ssh on every remote operation and tar
 // for the directory-transfer pipelines in put/get. Catch missing tools
@@ -58,11 +44,9 @@ import {spawnSync} from 'node:child_process';
   }
 }
 
-// Bump on every user-visible change. See dev-docs/playbash-design.md#versioning
-// for the versioning policy and bump rules.
-const VERSION = '3.9.2';
-
-const WIKI = 'https://github.com/uhop/dotfiles/wiki/Playbash-Server-Management';
+const {version: VERSION, homepage: HOMEPAGE} = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+);
 
 const USAGE = `Multi-host playbook runner for system maintenance.
 
@@ -98,12 +82,7 @@ options:
   --apply            actually delete when used with --prune
   --verbose          list individual files in --prune dry-run
 
-For more information visit: ${WIKI}`;
-
-// Runner machinery (signal handlers, child registry, runHost,
-// runHostSingle, runRemote, runLocally, runFanout, probeConnectivity,
-// stuck-on-input detector, buildRemoteCommand, buildExecCommand) lives in
-// ../share/playbash/runner.js and is imported at the top of this file.
+For more information visit: ${HOMEPAGE}`;
 
 // --- main dispatcher ---
 

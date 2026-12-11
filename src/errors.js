@@ -1,4 +1,4 @@
-// share/playbash/errors.js — shared error-exit helper.
+// src/errors.js — shared error-exit helper.
 //
 // `die(msg, code = 2)` writes a prefixed message to stderr and exits the
 // process. Every playbash module used to define its own local copy (the

@@ -1,4 +1,4 @@
-// share/playbash/capabilities.js — remote host capability detection + cache.
+// src/capabilities.js — remote host capability detection + cache.
 //
 // Right now there's exactly one capability tracked: whether zstd is present
 // on the *remote* host, which decides whether `playbash put`/`get` on

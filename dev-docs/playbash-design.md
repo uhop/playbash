@@ -672,47 +672,39 @@ against `[a-zA-Z0-9._-]`, playbook names against the same regex — so injection
 ## Repository layout
 
 ```
-private_dot_local/
-  bin/
-    executable_playbash                 # Node CLI entrypoint (local-only)
-    executable_playbash-hello           # sample playbook
-    executable_playbash-sample          # sample playbook
-    executable_playbash-daily.tmpl      # daily orchestration playbook
-    executable_playbash-weekly.tmpl     # weekly orchestration playbook
-  libs/
-    playbash.sh                         # general-purpose helper API (deployed everywhere)
-    playbash-wrap.py                    # Python PTY wrapper (deployed everywhere)
-    maintenance.sh                      # report_* helpers used by upd/cln (deployed everywhere)
-  private_share/
-    playbash/
-      render.js                         # Rectangle, HostSlot, StatusBoard, COLOR, sanitizer
-      inventory.js                      # load, resolve, self detection, target filtering
-      sidecar.js                        # JSON-lines parser, per-host + cross-host aggregation
-      staging.js                        # wrapper staging for vanilla hosts, BatchMode ssh
-      runner.js                         # execution pipeline: spawn, tee, sidecar, fan-out
-      transfer.js                       # put/get file transfer (ssh; a local sh for @self)
-      commands.js                       # list, hosts, log, __complete-targets, --bash-completion
-      doctor.js                         # `playbash doctor` env + per-host diagnostic
-      errors.js                         # die() — exit with a user-facing error message
-      paths.js                          # shared path constants (LOG_DIR, PLAYBOOK_DIR, etc.)
-      shell-escape.js                   # shellQuote / shellQuotePath for remote command lines
-      subprocess.js                     # run(): short-lived subprocess helper (doctor, probes)
-      ssh-config.js                     # parseHostNames(): walk ~/.ssh/config + Includes
-      completion.bash                   # bash completion script (read by --bash-completion)
-    utils/
-      comp.js                           # general-purpose comparison helpers
-      semver.js                         # semver parsing
-      nvm.js                            # nvm interop
+bin/
+  playbash                  # Node CLI entrypoint: argument parsing and dispatch
+src/
+  render.js                 # Rectangle, HostSlot, StatusBoard, COLOR, sanitizer
+  inventory.js              # load, resolve, self detection, target filtering
+  sidecar.js                # JSON-lines parser, per-host + cross-host aggregation
+  staging.js                # wrapper staging for vanilla hosts, BatchMode ssh
+  runner.js                 # execution pipeline: spawn, tee, sidecar, fan-out
+  transfer.js               # put/get file transfer (ssh; a local sh for @self)
+  commands.js               # list, hosts, log, __complete-targets, --bash-completion
+  doctor.js                 # `playbash doctor` env + per-host diagnostic
+  errors.js                 # die() — exit with a user-facing error message
+  paths.js                  # shared path constants (LOG_DIR, PLAYBOOK_DIR, etc.)
+  shell-escape.js           # shellQuote / shellQuotePath for remote command lines
+  subprocess.js             # run(): short-lived subprocess helper (doctor, probes)
+  ssh-config.js             # parseHostNames(): walk ~/.ssh/config + Includes
+  completion.bash           # bash completion script (read by --bash-completion)
+remote/
+  playbash.sh               # helper API a playbook sources on its host
+  playbash-wrap.py          # Python PTY wrapper a run starts on its host
+examples/
+  hello                     # sample playbook
+  sample                    # sample playbook
+tests/
+  run-tests.sh              # the suite (`npm test`)
 ```
 
 Notes:
 
-- Playbooks, `playbash.sh`, `playbash-wrap.py`, and `maintenance.sh` are deployed to _every_ managed
-  host via chezmoi. The runner sources under `private_share/playbash/` are local-only — they live on
-  the operator's machine and are imported by `executable_playbash` via relative paths like
-  `../share/playbash/render.js`.
-- General-purpose helpers (`comp.js`, `semver.js`, `nvm.js`) live in `private_share/utils/` and are
-  imported by other Node executables (`update-node-versions.js`, `trim-node-versions.js`).
+- The package ships the runner and the remote side together. `paths.js` finds `remote/` and
+  `completion.bash` beside its own module (`import.meta.url`), so a checkout, an npm install, and
+  the bin link npm makes all run the same files. The runner stages the package's `remote/` files to
+  a host that lacks installed copies under `~/.local/libs`.
 - There is no `connection.js` because connection lifecycle is delegated to `~/.ssh/config` (see
   [Connection management](#connection-management)).
 - `cmdList` filters out `.js` files defensively, in case future helpers land in `bin/`.
@@ -769,8 +761,8 @@ full reboot.
 
 `playbash doctor` is a one-shot diagnostic that surfaces operator-environment problems and per-host
 connectivity issues with remediation hints, before the user hits a cryptic ssh error mid-playbook.
-Lives in `private_share/playbash/doctor.js`; the runner imports `runDoctor()` and dispatches via a
-single `case` branch.
+Lives in `src/doctor.js`; the runner imports `runDoctor()` and dispatches via a single `case`
+branch.
 
 Two sections:
 
@@ -790,8 +782,8 @@ Two sections:
     `playbash put`.
   - `~/.local/bin/playbash-*` are present and executable. Non-executable entries → `fail` with a
     `chmod +x` hint.
-  - `~/.local/libs/playbash.sh` and `~/.local/libs/playbash-wrap.py` exist locally — operator side,
-    needed for `@self` runs and for staging to a host without the installed copies.
+  - The package's own `remote/playbash.sh` and `remote/playbash-wrap.py` exist, which the runner
+    stages to a host without the installed copies.
   - Host-local additions in `~/.config/playbash/local/*.sh`, each run through `bash -n`: listed when
     they parse, `fail` naming any that does not.
   - `python3 --version` succeeds on PATH.
@@ -829,9 +821,8 @@ lines, no third-party deps. Adding new checks is a matter of pushing one more `r
 
 ## Versioning
 
-`playbash --version` (short: `-v`) prints `playbash <semver>` and exits 0. The version lives as a
-single `VERSION` constant near the top of `bin/executable_playbash`, just above `USAGE`. One place
-to bump, one place to grep for.
+`playbash --version` (short: `-v`) prints `playbash <semver>` and exits 0. The version lives in
+`package.json`, which `bin/playbash` reads at startup. One place to bump, one place to grep for.
 
 **Scheme:** loose semver — `MAJOR.MINOR.PATCH`.
 

@@ -1,4 +1,4 @@
-// share/playbash/staging.js — file staging for vanilla (non-chezmoi) hosts.
+// src/staging.js — file staging for vanilla (non-chezmoi) hosts.
 //
 // Ensures playbash-wrap.py exists on a remote host before a run and returns
 // its remote path. For chezmoi-managed hosts the wrapper is already deployed
@@ -27,14 +27,11 @@ import {basename as pathBasename, join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
-import {STAGING_DIR} from './paths.js';
+import {HELPER_LIB, PLAYBOOK_DIR, PLAYBOOK_PREFIX, PTY_WRAPPER, STAGING_DIR} from './paths.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
 
-const WRAPPER_LOCAL = join(homedir(), '.local', 'libs', 'playbash-wrap.py');
-const HELPER_LOCAL = join(homedir(), '.local', 'libs', 'playbash.sh');
-const PLAYBOOK_DIR = join(homedir(), '.local', 'bin');
 const WRAPPER_STAGED = `${STAGING_DIR}/playbash-wrap.py`;
 const CACHE_DIR = join(homedir(), '.cache', 'playbash', 'staging');
 
@@ -99,7 +96,7 @@ function fileSha(content) {
 let _sha = null;
 function wrapperSha() {
   if (_sha) return _sha;
-  _sha = fileSha(readFileSync(WRAPPER_LOCAL));
+  _sha = fileSha(readFileSync(PTY_WRAPPER));
   return _sha;
 }
 
@@ -118,7 +115,7 @@ function saveCache(hostName, entry) {
 
 // Push the local wrapper to the remote staging directory. Throws on failure.
 async function stageWrapper(address, hostName) {
-  const content = readFileSync(WRAPPER_LOCAL);
+  const content = readFileSync(PTY_WRAPPER);
   const compress = await hostHasZstd(address, hostName);
   const body = compress ? await compressBuffer(content) : content;
   const receive = compress ? `zstd -d > ${WRAPPER_STAGED}` : `cat > ${WRAPPER_STAGED}`;
@@ -210,8 +207,8 @@ async function uploadStagedFiles(address, hostName, files) {
 // Build the wrapper + helper file descriptors for upload. Both live at the
 // staging root and are shared across every staged playbook on the host.
 function libFileDescriptors() {
-  const wrapperContent = readFileSync(WRAPPER_LOCAL);
-  const helperContent = readFileSync(HELPER_LOCAL);
+  const wrapperContent = readFileSync(PTY_WRAPPER);
+  const helperContent = readFileSync(HELPER_LIB);
   return [
     {
       name: 'playbash-wrap.py',
@@ -229,7 +226,8 @@ function libFileDescriptors() {
 // containing /). Returns the remote filename used in the staging dir so the
 // caller can construct the full remote path.
 export async function stagePlaybookFiles(address, hostName, playbookName, customLocalPath) {
-  const playbookLocalPath = customLocalPath || join(PLAYBOOK_DIR, `playbash-${playbookName}`);
+  const playbookLocalPath =
+    customLocalPath || join(PLAYBOOK_DIR, `${PLAYBOOK_PREFIX}${playbookName}`);
   if (!existsSync(playbookLocalPath)) {
     throw new Error(`playbook not found locally: ${playbookLocalPath}`);
   }

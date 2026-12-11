@@ -1,35 +1,29 @@
-// share/playbash/paths.js — shared filesystem path constants.
-//
-// One source of truth for the paths and prefixes that several playbash
-// modules need to refer to. Before this file existed, the runner,
-// staging.js, and doctor.js each defined their own near-duplicate
-// versions, which would have drifted the moment any path moved.
+// src/paths.js — shared filesystem path constants.
 
 import {homedir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
-// Where the runner and the chezmoi-managed playbooks live on disk.
+// The user's playbooks on this machine, and a host's installed ones.
 export const PLAYBOOK_DIR = join(homedir(), '.local', 'bin');
 export const PLAYBOOK_PREFIX = 'playbash-';
 
-// Helper libraries deployed alongside the runner on every managed host.
-export const LIBS_DIR = join(homedir(), '.local', 'libs');
-export const HELPER_LIB = join(LIBS_DIR, 'playbash.sh');
-export const PTY_WRAPPER = join(LIBS_DIR, 'playbash-wrap.py');
+// Files the package ships: the remote side it stages, and the completion script.
+export const HELPER_LIB = fileURLToPath(new URL('../remote/playbash.sh', import.meta.url));
+export const PTY_WRAPPER = fileURLToPath(new URL('../remote/playbash-wrap.py', import.meta.url));
+export const COMPLETION_SCRIPT = fileURLToPath(new URL('./completion.bash', import.meta.url));
 
 // Host-local playbook additions (`playbash_local` in playbash.sh): on each
-// machine only, never in chezmoi, like the inventory. The second form is
-// the literal `~` path for a remote shell.
+// machine only, like the inventory. The second form is the literal `~` path
+// for a remote shell.
 export const LOCAL_DIR = join(homedir(), '.config', 'playbash', 'local');
 export const LOCAL_DIR_REMOTE = '~/.config/playbash/local';
 
 // Per-run logs (one file per host/command/timestamp).
 export const LOG_DIR = join(homedir(), '.cache', 'playbash', 'runs');
 
-// The wrapper path used on the *remote* side of a run on the copies chezmoi
-// installed there, expressed
-// as a literal `~`-prefixed string so the remote shell expands it.
-// Distinct from PTY_WRAPPER, which is the operator-side absolute path.
+// The wrapper a host has installed, as a literal `~` path the remote shell
+// expands. Distinct from PTY_WRAPPER, the package's own copy on this machine.
 export const WRAPPER_MANAGED = '~/.local/libs/playbash-wrap.py';
 
 // Staging directory used on the *remote* side for vanilla / push runs,

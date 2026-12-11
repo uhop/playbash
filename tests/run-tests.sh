@@ -3,25 +3,25 @@
 # of every name the inventory does not list), put and get on @self, a path pushed to
 # @self, host-local additions (playbash_local and doctor's check), and Ctrl-C (the section
 # trap, the wrapper's SIGUSR1, the board's choice of host, and the run without a terminal),
-# and the wrapper's pager settings.
+# the wrapper's pager settings, and the files the package finds beside itself.
 #
-# Installs the source copies of playbash into an isolated HOME with its own inventory and
-# ssh config, and puts a stub ssh first on PATH that logs every call, so a refused host is
-# proven never to be contacted.
+# Links the checkout's playbash into an isolated HOME, as npm links a package's bin, with
+# its own inventory and ssh config, and puts a stub ssh first on PATH that logs every call,
+# so a refused host is proven never to be contacted.
 #
 # Exit 0 on all-green, 1 on any failure.
 
 set -euCo pipefail
 
-source_dir="$(readlink -f "$(dirname "$(readlink -f "$0")")/../..")"
+source_dir="$(readlink -f "$(dirname "$(readlink -f "$0")")/..")"
+src="$source_dir/src"
+libs="$source_dir/remote"
 work=$(mktemp -d)
 trap 'cd / && command rm -rf "$work"' EXIT
 
 export HOME="$work/home"
-mkdir -p "$HOME/.local/bin" "$HOME/.local/share/playbash" "$HOME/.config/playbash" "$HOME/.ssh" "$work/bin"
-cp "$source_dir/private_dot_local/bin/executable_playbash" "$HOME/.local/bin/playbash"
-cp "$source_dir"/private_dot_local/private_share/playbash/* "$HOME/.local/share/playbash/"
-chmod +x "$HOME/.local/bin/playbash"
+mkdir -p "$HOME/.local/bin" "$HOME/.config/playbash" "$HOME/.ssh" "$work/bin"
+ln -s "$source_dir/bin/playbash" "$HOME/.local/bin/playbash"
 printf '#!/bin/sh\necho "$*" >>"%s/ssh.log"\nexit 1\n' "$work" >"$work/bin/ssh"
 chmod +x "$work/bin/ssh"
 export PATH="$work/bin:$PATH"
@@ -32,7 +32,7 @@ inventory() { printf '%s\n' "$1" >|"$HOME/.config/playbash/inventory.json"; }
 playbash() { "$HOME/.local/bin/playbash" "$@" 2>|"$work/stderr" | sed 's/\x1b\[[0-9;]*m//g'; }
 js() {
   node --input-type=module -e "
-    import {loadInventory, resolveTargets} from '$HOME/.local/share/playbash/inventory.js';
+    import {loadInventory, resolveTargets} from '$src/inventory.js';
     const inv = loadInventory();
     $1
   " 2>|"$work/stderr"
@@ -43,7 +43,7 @@ load() { js "console.log('loaded');"; }
 complete_targets() {
   PATH="$HOME/.local/bin:$PATH" bash -c \
     'source "$1"; __playbash_complete_targets "$2"; printf "%s\n" "${COMPREPLY[@]}"' \
-    _ "$HOME/.local/share/playbash/completion.bash" "$1"
+    _ "$src/completion.bash" "$1"
 }
 
 pass=0
@@ -165,7 +165,7 @@ printf '#!/bin/sh\n[ "$1" = -k ] && [ "$2" = -S ] || { echo "stub sudo: $*" >&2;
 chmod +x "$work/bin/sudo"
 transfer() {
   node --input-type=module -e "
-    import {cmdGet, cmdPut} from '$HOME/.local/share/playbash/transfer.js';
+    import {cmdGet, cmdPut} from '$src/transfer.js';
     const validated = {targets: [{name: 'me', address: 'localhost', isSelf: true}],
       offlineNames: new Set(), offlineReasons: new Map(), parallelLimit: 1};
     $1
@@ -194,7 +194,7 @@ make_playbook() {
 run_playbook() {
   command rm -f "$work/steps.log" "$work/report.jsonl"
   local rc=0
-  PLAYBASH_LIBS="$source_dir/private_dot_local/libs" STEPS="$work/steps.log" \
+  PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
     PLAYBASH_REPORT="$work/report.jsonl" "$work/pb/$1" 2>/dev/null || rc=$?
   echo "$rc"
 }
@@ -244,7 +244,7 @@ check 'with none it says so' matches "$out" '✓ local additions +none \('
 printf '=== installed copies first, pushed when missing ===\n'
 # A stub ssh that plays each host: it runs the remote command here under the host's own
 # HOME, so a host's installed and pushed copies are files the checks can look at.
-mkdir -p "$work/hostbin" "$HOME/.local/libs"
+mkdir -p "$work/hostbin"
 printf '%s\n' '#!/bin/sh' \
   'while [ $# -gt 0 ]; do' \
   '  case $1 in -o) shift 2 ;; --) shift; break ;; -*) shift ;; *) host=$1; shift ;; esac' \
@@ -252,8 +252,6 @@ printf '%s\n' '#!/bin/sh' \
   'HOME="$HOSTS_DIR/$host" exec sh -c "$1"' >|"$work/hostbin/ssh"
 chmod +x "$work/hostbin/ssh"
 export HOSTS_DIR="$work/hosts"
-libs="$source_dir/private_dot_local/libs"
-cp "$libs/playbash-wrap.py" "$libs/playbash.sh" "$HOME/.local/libs/"
 greet() {
   printf '%s\n' '#!/usr/bin/env bash' 'source "${PLAYBASH_LIBS:-$HOME/.local/libs}/playbash.sh"' \
     "echo \"greet: $2 on \$PLAYBASH_HOST\"" "exit ${3:-0}" >|"$1/playbash-greet"
@@ -349,7 +347,7 @@ chmod +x "$work/pb/playbash-ctrlc"
 # step has started, and prints the playbook's exit code.
 press_at() {
   command rm -f "$work/steps.log" "$work/report.jsonl"
-  PLAYBASH_LIBS="$source_dir/private_dot_local/libs" STEPS="$work/steps.log" \
+  PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
     PLAYBASH_REPORT="$work/report.jsonl" python3 -c "$own_group" "$work/pb/playbash-ctrlc" 2>/dev/null &
   local pid=$! step rc=0
   for step; do wait_step "$step" && kill -INT -- "-$pid"; done
@@ -367,7 +365,7 @@ check 'under the runner each press interrupts one section' \
 check 'and the playbook goes on' test "$(steps)" = one,two,three
 check 'both are counted' event 'section failures: one two'
 
-wrapper="$source_dir/private_dot_local/libs/playbash-wrap.py"
+wrapper="$libs/playbash-wrap.py"
 check 'without a request the wrapper announces only its pid' \
   matches "$(python3 -u "$wrapper" true 2>&1 | head -1)" '^__playbash_wrap_pid [0-9]+$'
 check 'asked for int it names the feature' \
@@ -385,7 +383,7 @@ check 'every program run there is told not to page' \
   matches "$(PAGER=less GIT_PAGER=less python3 -u "$wrapper" sh -c 'echo "[$PAGER $GIT_PAGER]"' </dev/null 2>&1)" '\[cat cat\]'
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 command rm -f "$work/steps.log" "$work/report.jsonl"
-PLAYBASH_LIBS="$source_dir/private_dot_local/libs" STEPS="$work/steps.log" PLAYBASH_HOST=h \
+PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" PLAYBASH_HOST=h \
   PLAYBASH_REPORT="$work/report.jsonl" PLAYBASH_WRAP_FEATURES=int \
   python3 -c "$own_group" python3 -u "$wrapper" "$work/pb/playbash-ctrlc" >|"$work/wrap.out" 2>&1 &
 wrap_pid=$!
@@ -399,7 +397,7 @@ check 'the pid line came first' test "$(head -1 "$work/wrap.out")" = "__playbash
 
 focus() {
   node --input-type=module -e "
-    import {HostSlot, StatusBoard} from '$HOME/.local/share/playbash/render.js';
+    import {HostSlot, StatusBoard} from '$src/render.js';
     let now = 1000;
     Date.now = () => now;
     const board = new StatusBoard(['a', 'b'].map(n => new HostSlot(n, n, 5)), {playbook: 'p', rectHeight: 5});
@@ -422,7 +420,7 @@ check 'until the pin runs out' \
 inventory '{"all": ["a"]}'
 cp "$work/pb/playbash-ctrlc" "$HOME/.local/bin/playbash-ctrlc"
 command rm -f "$work/steps.log"
-PLAYBASH_LIBS="$source_dir/private_dot_local/libs" STEPS="$work/steps.log" \
+PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
   python3 -c "$own_group" "$HOME/.local/bin/playbash" run @self ctrlc >/dev/null 2>|"$work/stderr" &
 runner_pid=$!
 rc=0
@@ -431,6 +429,15 @@ wait "$runner_pid" || rc=$?
 check 'without a terminal one press cancels the run' test "$rc" = 130
 check 'and says so' said 'SIGINT received, terminating 1 local child(ren)'
 check 'no later section ran' test "$(steps)" = one
+
+printf '=== the package ===\n'
+check '--version prints the version package.json carries' \
+  test "$(playbash --version)" = "playbash $(node -p "require('$source_dir/package.json').version")"
+check '--bash-completion prints the script beside the modules' \
+  test "$(playbash --bash-completion)" = "$(<"$src/completion.bash")"
+out=$(playbash doctor || true)
+check 'doctor finds the helper beside the package' matches "$out" "✓ playbash\.sh +$libs/playbash\.sh\$"
+check 'and the wrapper' matches "$out" "✓ PTY wrapper +$libs/playbash-wrap\.py\$"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

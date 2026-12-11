@@ -1,4 +1,4 @@
-// share/playbash/doctor.js — `playbash doctor` diagnostic subcommand.
+// src/doctor.js — `playbash doctor` diagnostic subcommand.
 //
 // Validates the operator environment and per-host connectivity before
 // the user hits a cryptic ssh error mid-run. Two sections:
@@ -177,14 +177,7 @@ async function checkEnv() {
   if (existsSync(SSH_CONFIG)) {
     checks.push(result('ssh config', 'ok', `${SSH_CONFIG}`));
   } else {
-    checks.push(
-      result(
-        'ssh config',
-        'fail',
-        `${SSH_CONFIG} missing`,
-        'create ~/.ssh/config (chezmoi-managed in this repo)'
-      )
-    );
+    checks.push(result('ssh config', 'fail', `${SSH_CONFIG} missing`, 'create ~/.ssh/config'));
   }
 
   // Effective ssh options via `ssh -G`. We use a non-routable hostname so
@@ -313,7 +306,7 @@ async function checkEnv() {
         'playbooks',
         'warn',
         `no playbooks under ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}*`,
-        'run `chezmoi apply` to deploy the in-tree playbooks'
+        `write one as ${PLAYBOOK_DIR}/${PLAYBOOK_PREFIX}<name>`
       )
     );
   } else if (nonExec.length > 0) {
@@ -334,12 +327,7 @@ async function checkEnv() {
     checks.push(result('playbash.sh', 'ok', HELPER_LIB));
   } else {
     checks.push(
-      result(
-        'playbash.sh',
-        'fail',
-        `${HELPER_LIB} missing`,
-        'run `chezmoi apply` to deploy the helper library'
-      )
+      result('playbash.sh', 'fail', `${HELPER_LIB} missing`, 'reinstall playbash, which ships it')
     );
   }
 
@@ -363,12 +351,7 @@ async function checkEnv() {
     checks.push(result('PTY wrapper', 'ok', PTY_WRAPPER));
   } else {
     checks.push(
-      result(
-        'PTY wrapper',
-        'fail',
-        `${PTY_WRAPPER} missing`,
-        'run `chezmoi apply` to deploy the PTY wrapper'
-      )
+      result('PTY wrapper', 'fail', `${PTY_WRAPPER} missing`, 'reinstall playbash, which ships it')
     );
   }
 
