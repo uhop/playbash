@@ -165,7 +165,7 @@ async function probeRemoteShas(address, fileNames) {
   const r = await sshRun(address, `python3 -c '${pyScript}' ${quoted}`);
   const shas = new Map();
   if (r.code === 0) {
-    for (const line of r.stdout.split('\n')) {
+    for (const line of r.stdout.split(/\r?\n/)) {
       if (!line.trim()) continue;
       const [sha, name] = line.trim().split(/\s+/, 2);
       if (sha && name) shas.set(name, sha);

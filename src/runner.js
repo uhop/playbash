@@ -490,7 +490,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // strip OSC
       .replace(/\r/g, '');
     tailLineFragment += cleaned;
-    const lines = tailLineFragment.split('\n');
+    const lines = tailLineFragment.split(/\r?\n/);
     tailLineFragment = lines.pop() || '';
     for (const line of lines) {
       if (!line.trim()) continue;
@@ -1304,7 +1304,7 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
     );
     if (showCapturedOutput) {
       if (slot.capturedOutput && slot.capturedOutput.trim()) {
-        for (const line of slot.capturedOutput.trimEnd().split('\n')) {
+        for (const line of slot.capturedOutput.trimEnd().split(/\r?\n/)) {
           process.stderr.write(`  ${line}\n`);
         }
       }

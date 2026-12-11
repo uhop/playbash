@@ -62,7 +62,7 @@ export function parseHostNames() {
     } catch {
       return;
     }
-    for (const rawLine of text.split('\n')) {
+    for (const rawLine of text.split(/\r?\n/)) {
       const t = rawLine.trim();
       if (!t || t.startsWith('#')) continue;
       const m = t.match(/^(Host|Include)\s+(.+)$/i);

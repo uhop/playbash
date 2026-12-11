@@ -8,7 +8,7 @@ import {COLOR} from './render.js';
 
 export function parseSidecar(text, hostName) {
   const events = [];
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       events.push(JSON.parse(line));

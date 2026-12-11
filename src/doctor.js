@@ -62,7 +62,7 @@ const LIST_LOCAL = `sh -c ${shellQuote(
 function parseLocal(stdout) {
   const ok = [],
     bad = [];
-  for (const line of stdout.split('\n')) {
+  for (const line of stdout.split(/\r?\n/)) {
     const m = /^(ok|bad) (.+)$/.exec(line);
     if (m) (m[1] === 'ok' ? ok : bad).push(m[2]);
   }
@@ -86,7 +86,7 @@ async function sshEffectiveOptions(host) {
   const r = await run('ssh', ['-G', host], {timeoutMs: 5000});
   const map = new Map();
   if (r.code !== 0) return map;
-  for (const line of r.stdout.split('\n')) {
+  for (const line of r.stdout.split(/\r?\n/)) {
     const t = line.trim();
     if (!t) continue;
     const idx = t.indexOf(' ');
@@ -131,7 +131,7 @@ function classifySshError(stderr, timedOut) {
     return {category: 'connection drop', hint: 'sshd dropped the connection — check remote logs'};
   }
   // Generic fallback. Trim noisy first-line.
-  const firstLine = stderr.split('\n').find(l => l.trim()) || 'ssh failed';
+  const firstLine = stderr.split(/\r?\n/).find(l => l.trim()) || 'ssh failed';
   return {category: firstLine.trim().slice(0, 60), hint: undefined};
 }
 
@@ -242,7 +242,7 @@ async function checkEnv() {
   // ssh-agent (best-effort: macOS keychain may bypass this)
   const sa = await run('ssh-add', ['-L'], {timeoutMs: 3000});
   if (sa.code === 0 && sa.stdout.trim()) {
-    const n = sa.stdout.trim().split('\n').length;
+    const n = sa.stdout.trim().split(/\r?\n/).length;
     checks.push(result('ssh-agent', 'ok', `${n} key${n === 1 ? '' : 's'} loaded`));
   } else if (sa.code === 1) {
     checks.push(
