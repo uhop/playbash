@@ -5,9 +5,10 @@ replaced our ansible-based maintenance stack.
 
 Companion docs:
 
-- [`playbash-roadmap.md`](./done/playbash-roadmap.md) — milestone checklist and current status.
-- [`playbash-debugging.md`](./done/playbash-debugging.md) — full debugging trail for the
-  milestone-11 Mac PTY bugs.
+- [`playbash-roadmap.md`](https://github.com/uhop/playbash/blob/cd28da3d60226eea75a139517592ceb5bf2d37a1/dev-docs/done/playbash-roadmap.md)
+  — the milestone checklist through 3.9, kept in the history.
+- [`playbash-debugging.md`](https://github.com/uhop/playbash/blob/cd28da3d60226eea75a139517592ceb5bf2d37a1/dev-docs/done/playbash-debugging.md)
+  — full debugging trail for the milestone-11 Mac PTY bugs.
 
 ## Why not pyinfra
 
@@ -498,7 +499,7 @@ complexity wasn't justified.
 Two subtle bugs in `playbash-wrap.py` had to be fixed before the kill path actually propagated
 end-to-end against Mac targets. The wrapper itself is platform-agnostic, but Mac/Darwin behaves
 differently from Linux in two ways that matter here. Full debugging trail in
-[playbash-debugging.md](./done/playbash-debugging.md).
+[playbash-debugging.md](https://github.com/uhop/playbash/blob/cd28da3d60226eea75a139517592ceb5bf2d37a1/dev-docs/done/playbash-debugging.md).
 
 1. **`select.poll()` on Darwin doesn't deliver `POLLHUP` on a closed pipe write end.** When the
    local ssh died (because the operator-side runner killed it after a regex match), the wrapper on
@@ -691,8 +692,9 @@ The summary uses minimal color: green ✓, bold-white-on-red ✗ block, magenta 
 for warnings. Orange (instead of yellow) was chosen for dark/light terminal compatibility.
 `NO_COLOR` and `PLAYBASH_NO_COLOR` env overrides are honored.
 
-See [`tty-simulation.md`](./done/tty-simulation.md) for additional background on the
-`script(1)`/`tee` pattern.
+See
+[`tty-simulation.md`](https://github.com/uhop/dotfiles/blob/e88f07ba5d2dad69c02afe5817c7fb45b245a22c/dev-docs/done/tty-simulation.md)
+for additional background on the `script(1)`/`tee` pattern.
 
 ### PTY allocation
 
@@ -889,31 +891,24 @@ lines, no third-party deps. Adding new checks is a matter of pushing one more `r
 `playbash --version` (short: `-v`) prints `playbash <semver>` and exits 0. The version lives in
 `package.json`, which `bin/playbash` reads at startup. One place to bump, one place to grep for.
 
-**Scheme:** loose semver — `MAJOR.MINOR.PATCH`.
+**Scheme:** semver — `MAJOR.MINOR.PATCH`, published on npm, with naked git tags (`4.0.0`).
 
-- **MAJOR** tracks the roadmap's `vN` milestones in
-  [`playbash-roadmap.md`](./done/playbash-roadmap.md). `1.x.x` = v1 (proof of concept), `2.x.x` = v2
-  (production polish), `3.x.x` = v3 (portability to vanilla hosts). A major bump means a
-  meaningfully different product (new transport model, new deployment story, etc.) and gets its own
-  roadmap section.
-- **MINOR** bumps on any user-visible feature addition or behavior change: a new subcommand, a new
-  flag, a new sidecar event kind, a change in exit-code semantics, a change in default output that
-  scripts might be parsing. v3 follow-ups (milestones 18–24) are minor bumps within `3.x.x`.
-- **PATCH** bumps on bug fixes and pure internal refactors with zero user-visible behavior change.
+- **MAJOR** marks a different product: a new transport model, a new deployment story, or a break in
+  the command line or the playbook API. `1.x.x` was the proof of concept, `2.x.x` the production
+  polish, `3.x.x` the portability to hosts without the dotfiles (the milestones are in
+  [`playbash-roadmap.md`](https://github.com/uhop/playbash/blob/cd28da3d60226eea75a139517592ceb5bf2d37a1/dev-docs/done/playbash-roadmap.md)),
+  and `4.x.x` is the npm package, its first release `4.0.0` (ruled 2026-12-11).
+- **MINOR** marks a user-visible addition or change: a subcommand, a flag, a sidecar event kind, an
+  exit status, or default output a script might parse.
+- **PATCH** marks bug fixes and internal changes nobody can see.
 
-**Bump policy:** every commit that changes playbash's behavior, CLI surface, or output should update
-`VERSION` in the same commit. Refactors that don't touch behavior (file splits, `die()`
-consolidation, etc.) also get a patch bump so `--version` reflects the actually-running code and
-bisection has a usable anchor. The version is the single source of truth for "what's installed" —
-the wiki and release notes trail it, not the other way around.
+**When it changes:** at release prep, as across the fleet, and only then; between releases the
+commit identifies the code (ruled 2026-12-11). Until the package's first release, every commit that
+changed behavior bumped the version in the dotfiles. The release notes, in the README and the wiki's
+release notes page, name each version.
 
-**Current:** `3.9.2` — `push` to `@self`, and `run` or `debug` with a path, run the path on this
-machine (§ Primary mode). Until 3.9.2 the local branch looked only for an installed playbook by the
-path's base name and answered `no script`.
-
-**Previous:** `3.9.1` — the wrapper sets `PAGER=cat` and `GIT_PAGER=cat` for its child, so
-`playbash exec host -- 'git log'` and a playbook that pages return instead of waiting in a pager on
-the PTY (§ PTY allocation). A host runs the new wrapper after its next `chezmoi update`.
+**Last version in the dotfiles:** `3.9.2` — `push` to `@self`, and `run` or `debug` with a path, run
+the path on this machine (§ Primary mode).
 
 **Not tracked in `--version`:** the staging cache format, the sidecar protocol version, the PTY
 wrapper's own version. Those are separate concerns with their own evolution — the sidecar is a

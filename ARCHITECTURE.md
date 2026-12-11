@@ -1,0 +1,76 @@
+# Architecture
+
+playbash is a Node.js command (`bin/playbash`) with internal modules in `src/`, a remote side in
+`remote/` that every run stages on its hosts, and example playbooks in `examples/`. It ships as
+written, with an empty `dependencies`. For the reasons behind each part, see
+`dev-docs/playbash-design.md`.
+
+## Project layout
+
+```
+bin/
+  playbash            # argument parsing and dispatch
+src/
+  runner.js           # execution pipeline: spawn, tee, stuck detection, Ctrl-C, fan-out, sidecar fetch
+  staging.js          # staging the remote side and pushed playbooks into ~/.cache/playbash-staging
+  playbooks.js        # a playbook name on this machine: the user's copy, else the bundled example
+  inventory.js        # inventory loading, group arithmetic, target resolution, self detection
+  render.js           # live rectangle, status board, ANSI sanitizer, colors
+  sidecar.js          # JSON-lines events: parsing, per-host summary, cross-host aggregation
+  transfer.js         # put and get, over ssh or a local sh for @self
+  commands.js         # list, hosts, log, the hidden completion helpers, --bash-completion
+  doctor.js           # playbash doctor: operator environment and per-host checks
+  capabilities.js     # per-host zstd probe and its cache
+  paths.js            # path constants; finds remote/, examples/, completion.bash beside itself
+  shell-escape.js     # quoting for remote command lines
+  subprocess.js       # short-lived subprocess helper
+  ssh-config.js       # Host names from ~/.ssh/config and its Includes
+  errors.js           # die(): exit with a message
+  completion.bash     # bash completion, printed by --bash-completion
+remote/
+  playbash-wrap.py    # PTY wrapper a run starts on its host
+  playbash.sh         # helper library a playbook sources: events, sections, local additions
+  playbash-pkg.sh     # package-manager steps: upgrade, clean, reboot check
+examples/             # daily, weekly, clean, hello, sample
+tests/
+  run-tests.sh        # the suite
+dev-docs/
+  playbash-design.md  # design notes
+```
+
+## Module dependency graph
+
+```
+bin/playbash ── runner, commands, transfer, inventory, render, doctor, errors
+runner ──────── render, inventory, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
+staging ─────── runner (registerChild, read at call time), capabilities, playbooks, paths, shell-escape
+transfer ────── runner, staging, capabilities, inventory, render, shell-escape, errors
+doctor ──────── capabilities, inventory, playbooks, paths, render, shell-escape, ssh-config, subprocess
+commands ────── inventory, playbooks, paths, render, errors
+capabilities ── staging (sshRun)
+playbooks ───── paths
+sidecar ─────── render
+inventory ───── errors
+```
+
+`staging` and `runner` import each other, the one cycle; `staging` reads `registerChild` only when a
+function runs, which ESM allows.
+
+## One remote run
+
+1. `bin/playbash` resolves the targets (`inventory.js`), drops this machine unless the list names
+   `@self`, and probes each host's reach.
+2. `prepareRemoteJob` (`runner.js`) stages the wrapper, the helper, and the package-manager steps
+   with one SHA-256 probe and uploads what differs (`stageLibs`).
+3. The run's command line checks that the host has the playbook (`~/.local/bin/playbash-NAME`) and
+   starts the wrapper on it. A host without it answers a "not here" line, and the runner pushes this
+   machine's copy (`findPlaybook`, `stagePlaybookFiles`) and runs again.
+4. The wrapper allocates a PTY on the host; the runner streams its output to the screen and a log,
+   watches for password prompts, and forwards Ctrl-C to the running section.
+5. After the playbook exits, the runner fetches its JSON-lines report and prints the summary.
+
+## Tests
+
+`tests/run-tests.sh` links the checkout into an isolated `HOME`, as npm links a package's `bin`, and
+puts a stub `ssh` on `PATH` that plays each host in a folder of its own. It touches only fake hosts:
+the package-manager steps run against stub managers and a stub `sudo`.

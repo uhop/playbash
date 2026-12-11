@@ -1,0 +1,72 @@
+# playbash
+
+> Runs bash playbooks on many hosts over SSH, with a live view of each host's output, a log per host, and one summary of what needs attention, such as a reboot or a failed step.
+
+## Overview
+
+`playbash` is a command-line tool. A playbook is a plain bash script; on each target it runs through a PTY wrapper, writes events to a JSON-lines report, and the runner prints one summary across all hosts. Targets need SSH, bash 3.2 or later, and Python 3; every run stages its helper files in `~/.cache/playbash-staging`, so they need no installs.
+
+- NPM: https://npmjs.org/package/playbash
+- GitHub: https://github.com/uhop/playbash
+- Wiki: https://github.com/uhop/playbash/wiki
+- License: BSD-3-Clause
+- Runtime: Node.js 22.15 or later on the machine that runs it; Linux and macOS
+
+## Installation
+
+```bash
+npm install -g playbash
+```
+
+## Commands
+
+Targets come first: comma-separated hosts and groups from `~/.config/playbash/inventory.json`, `-name` to remove one, `@self` for this machine.
+
+- `playbash run TARGETS PLAYBOOK`: run a playbook by name (`~/.local/bin/playbash-NAME` on the target; else this machine's copy, else the bundled example) or by path (a script, or a folder with `main.sh`).
+- `playbash push TARGETS PATH`: upload a script or folder and run it.
+- `playbash debug TARGETS PLAYBOOK`: run with all output and every event shown.
+- `playbash exec TARGETS -- COMMAND`: run one command on every target.
+- `playbash put TARGETS LOCAL [REMOTE]`, `playbash get TARGETS REMOTE [LOCAL]`: copy files; `{host}` in a path expands per target.
+- `playbash list`, `playbash hosts`, `playbash log [HOST] [PLAYBOOK]`, `playbash doctor`.
+- Options: `-n N` (live lines), `-p N` (parallel hosts), `--sudo` (type the password once, answered on each host's prompt), `--report` (plain-text summary on stdout), `-N` (skip the reach check).
+
+Exit status: a single-host run exits with the host's status; a run on several hosts exits 1 when any failed; a cancelled run exits 130.
+
+## Inventory
+
+```json
+{"linux": ["web1", "web2"], "mac": ["mini"], "all": ["linux", "mac"], "web2": "web2.example.com"}
+```
+
+An array is a group; a member names a host or a group, or removes one with `-`. A string is a host's address. A name the inventory doesn't list is refused before anything connects.
+
+## Writing a playbook
+
+```bash
+#!/usr/bin/env bash
+set -euCo pipefail
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
+
+playbash_section backup rsync -a /srv/data/ /backup/data/
+playbash_warn "disk usage above 80%" --target /var
+playbash_reboot "kernel updated"
+playbash_section_report
+```
+
+- `playbash_section NAME COMMAND [ARGS...]`: run a step in a subshell; a failure is recorded and the rest runs.
+- `playbash_section_report`: the playbook's last line; exits 1 if a section failed.
+- `playbash_info`, `playbash_warn`, `playbash_error` `MESSAGE [--target WHAT]`: events for the summary.
+- `playbash_action KIND MESSAGE`, `playbash_reboot MESSAGE`: something to do after the run.
+- `playbash_local [NAME]`: source this host's `~/.config/playbash/local/NAME.sh`, when it has one.
+
+Package-manager steps, from `remote/playbash-pkg.sh` (source it after `playbash.sh`):
+
+```bash
+source "$PLAYBASH_LIBS/playbash-pkg.sh"
+for manager in $(playbash_pkg_managers upgrade); do
+  playbash_section "$manager" playbash_pkg_upgrade "$manager" -y
+done
+playbash_pkg_reboot_check
+```
+
+The bundled examples `daily`, `weekly`, and `clean` are built this way. The full reference is `llms-full.txt`.

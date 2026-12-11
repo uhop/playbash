@@ -1,0 +1,138 @@
+# playbash — full reference
+
+> Runs bash playbooks on many hosts over SSH, with a live view of each host's output, a log per host, and one summary of what needs attention, such as a reboot or a failed step.
+
+- NPM: https://npmjs.org/package/playbash
+- GitHub: https://github.com/uhop/playbash
+- Wiki: https://github.com/uhop/playbash/wiki
+- License: BSD-3-Clause
+
+## Requirements
+
+- The machine that runs `playbash`: Node.js 22.15 or later, `ssh`, `tar`. Linux or macOS.
+- Each target: SSH access with a key (every SSH call uses `BatchMode=yes`), bash 3.2 or later, and Python 3 (the PTY wrapper). `zstd`, when present on both ends, compresses transfers.
+- Connection details come from `~/.ssh/config`; `ControlMaster auto` with `ControlPersist` makes repeated calls cheap.
+
+## Install
+
+```bash
+npm install -g playbash
+```
+
+`playbash --bash-completion` prints a bash completion script: `eval "$(playbash --bash-completion)"` in `~/.bashrc`.
+
+## Inventory
+
+`~/.config/playbash/inventory.json` names every host playbash may reach; a name it doesn't list is refused before anything connects.
+
+```json
+{
+  "linux": ["web1", "web2", "db1"],
+  "mac": ["mini"],
+  "all": ["linux", "mac"],
+  "db1": "db1.example.com",
+  "web2": {"address": "10.0.0.5"}
+}
+```
+
+- An array of strings is a group. A member names a group or a host; `-name` removes a host or a group wherever it stands. A member that names no group is a host whose address is its name.
+- A string is a host's address, needed only when it differs from the name. An object with `address` is the same.
+- A group may name any group anywhere in the file; a cycle is an error, and removing an unknown name is an error.
+- On the command line, targets follow the same rules: `all,-web2`, `linux,@self`. `@self` is this machine, run locally with no SSH; any other name for this machine is skipped. A group can't name `@self`.
+
+## Commands
+
+- `playbash run TARGETS PLAYBOOK [-n LINES] [-p N] [--sudo] [--report]`: run a playbook. A name runs the target's `~/.local/bin/playbash-NAME`; a target without one gets this machine's copy pushed: the user's `~/.local/bin/playbash-NAME`, else the bundled `examples/NAME`. An argument containing `/` is a path: a script, or a folder whose executable `main.sh` is the entry point; a path is always pushed.
+- `playbash push TARGETS PATH [-n LINES] [-p N] [--sudo] [--report]`: upload a script or folder and run it.
+- `playbash debug TARGETS PLAYBOOK [--sudo]`: `run` with the live view off and `info` events shown.
+- `playbash exec TARGETS [--] COMMAND... [-n LINES] [-p N] [-N] [--sudo]`: run one command through the same wrapper and fan-out, with no playbook and no events.
+- `playbash put TARGETS LOCAL_PATH [REMOTE_PATH] [-p N] [--sudo] [-N]`: copy a file or folder to the targets.
+- `playbash get TARGETS REMOTE_PATH [LOCAL_PATH] [-p N] [--sudo] [-N]`: copy a file or folder from the targets; with several targets, the local path holds `{host}`.
+- `playbash list`: every playbook name this machine can run; a bundled example is marked `(bundled)`.
+- `playbash hosts`: the inventory's hosts with their addresses, then its groups.
+- `playbash log [HOST] [PLAYBOOK] [--stats [--by-command]] [--prune AGE [--apply] [--verbose]]`: show the latest log with terminal escapes removed, or count or prune logs under `~/.cache/playbash/runs/`.
+- `playbash doctor`: check this machine's SSH setup, inventory, and playbooks, and each host's reach, `zstd`, and local additions.
+- `playbash -v` prints the version; `playbash --bash-completion` prints the completion script.
+
+`{host}` in a `put`, `get`, or `push` path expands for each target; a target without the file is skipped.
+
+Options:
+
+- `-n, --lines N`: live output lines (default 5; `exec` defaults to 0).
+- `-p, --parallel N`: hosts at a time (default 0, all).
+- `--sudo`: prompt once for a password and type it into each host's `sudo` or `doas` prompt. Without it, a host that asks for a password stops with `needs sudo`.
+- `--report`: print a plain-text summary of the actionable events on stdout (`run`, `push`).
+- `-N, --no-precheck`: skip the reach check before the run.
+
+Exit status: a single-host run exits with the host's status; a run on several hosts exits 1 when any host failed, else 0; a run cancelled with Ctrl-C exits 130.
+
+One Ctrl-C interrupts the running section of the host on screen, and its playbook goes on; a second within 2 seconds cancels the run.
+
+## On each target
+
+Every run stages three files in `~/.cache/playbash-staging/`: `playbash-wrap.py` (the PTY wrapper), `playbash.sh` (the helper), and `playbash-pkg.sh` (the package-manager steps). One SSH call compares their SHA-256 hashes with the package's copies, and a file that differs is uploaded through a temporary file and a rename. A pushed playbook goes to the same folder. An `@self` run stages the same files in this machine's folder. The runner sets these variables for a playbook:
+
+- `PLAYBASH_LIBS`: the staging folder, where `playbash.sh` lives.
+- `PLAYBASH_REPORT`: the JSON-lines report file the helpers append to.
+- `PLAYBASH_HOST`: the target's name.
+
+A playbook run by hand finds the helper at the same default path on any host playbash has reached; with `PLAYBASH_REPORT` unset, the helpers print events to stderr.
+
+## Playbook helper: playbash.sh
+
+```bash
+#!/usr/bin/env bash
+set -euCo pipefail
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
+```
+
+- `playbash_section NAME COMMAND [ARGS...]`: run COMMAND (a function or an executable) in a subshell with `set -e` on. A failure is recorded under NAME and the playbook goes on.
+- `playbash_section_report`: record the failed sections as one `error` event and return 1 when any failed. Make it the playbook's last command.
+- `playbash_section_reset`: forget the failures recorded so far.
+- `playbash_step NAME`: label the events that follow (`$PLAYBASH_STEP`); `playbash_section` sets it.
+- `playbash_info MESSAGE [--target WHAT]`: a progress note, shown by `debug`.
+- `playbash_warn MESSAGE [--target WHAT]`: something to know.
+- `playbash_error MESSAGE [--target WHAT]`: an error the playbook recorded and went past.
+- `playbash_action KIND MESSAGE [--target WHAT]`: something to do after the run; the summary groups actions of one kind across hosts.
+- `playbash_reboot MESSAGE`: `playbash_action reboot MESSAGE`.
+- `playbash_local [NAME]`: source `~/.config/playbash/local/NAME.sh` when this host has one, so one host adds sections to a shared playbook. NAME defaults to the playbook's file name without `playbash-` and `.sh`. A file that doesn't parse is skipped with an error; a failure in it fails the run without stopping the rest.
+
+Ctrl-C under the runner interrupts the running section; run by hand, one Ctrl-C ends the section and a second within 2 seconds ends the playbook.
+
+The helper runs under bash 3.2, so a playbook that uses only it runs on a Mac's `/bin/bash`.
+
+## Package-manager steps: playbash-pkg.sh
+
+```bash
+source "$PLAYBASH_LIBS/playbash-pkg.sh"
+```
+
+- `playbash_pkg_managers upgrade|clean`: the managers installed here that have that step, in run order, one per line. Upgrades: `apt`, `dnf`, `zypper`, `pacman`, `apk`, `softwareupdate` (macOS), `brew`, `mas`, `flatpak`, `snap`. Cleaning: `apt`, `dnf`, `brew`, `flatpak`.
+- `playbash_pkg_upgrade MANAGER [-y]`: refresh the manager's metadata and upgrade what it installed.
+- `playbash_pkg_clean MANAGER [-y]`: remove unused dependencies and cached downloads.
+- `playbash_pkg_reboot_check`: report a pending reboot, from `/var/run/reboot-required` or from `needs-restarting -r` exiting 1.
+- `playbash_pkg_present MANAGER`: whether a manager is installed here.
+
+`-y` answers the manager's prompts. Each step prints its command line before running it. A step that needs root runs through `doas` when `/etc/doas.conf` exists, else `sudo`, and directly as root. With `-y`, the root command lines are exactly `apt update`, `apt upgrade -y`, `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`, `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and `snap refresh`, so passwordless sudo or doas rules can name them one by one. `brew`, `mas`, `flatpak`, and `softwareupdate` run as the user.
+
+## Bundled examples
+
+- `daily`: every manager's upgrade, each in its own section, the host's local additions, then the reboot check.
+- `weekly`: the same upgrades, then a report of firmware updates where `fwupdmgr` is installed (it applies none), the host's local additions, and the reboot check.
+- `clean`: every manager's clean step, each in its own section, and the host's local additions.
+- `hello`, `sample`: small demonstrations of the output and the events.
+
+Copy one to `~/.local/bin/playbash-NAME` to change it; that copy wins over the bundled one by name.
+
+## Event format
+
+Each line of `$PLAYBASH_REPORT` is a JSON object:
+
+- `ts`: ISO 8601 timestamp.
+- `level`: `info`, `warn`, `action`, or `error`.
+- `msg`: the message.
+- `kind`: for `action`: `reboot`, or another label of the playbook's choosing.
+- `target`: what the event is about.
+- `step`: the step label at the time.
+
+The runner reads the file after the playbook exits, shows each host's events, and groups identical events across hosts into one line.

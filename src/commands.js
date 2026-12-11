@@ -414,7 +414,7 @@ export async function cmdHosts() {
 // tab press) and no formatting — just names. Single source of truth: bash
 // never parses inventory.json directly, so live changes are picked up on
 // every tab. Plain strings, no descriptions — see
-// dev-docs/bash-rich-completion.md if we ever want richer suggestions.
+// https://github.com/uhop/dotfiles/blob/000b1291571303095b4f47d90008e63f35143b2a/dev-docs/bash-rich-completion.md if we ever want richer suggestions.
 export function cmdCompleteTargets() {
   const inv = loadInventory();
   const names = new Set(['@self', ...inv.groups.keys(), ...inv.hosts.keys()]);

@@ -43,7 +43,9 @@
     "bin",
     "src",
     "remote",
-    "examples"
+    "examples",
+    "llms.txt",
+    "llms-full.txt"
   ],
   "devDependencies": {
     "prettier": "^3.10.2"
