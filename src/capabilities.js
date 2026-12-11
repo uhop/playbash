@@ -66,7 +66,7 @@ export async function probeRemoteZstd(address) {
   try {
     const r = await sshRun(
       address,
-      'if command -v zstd >/dev/null 2>&1; then echo yes; else echo no; fi',
+      'if command -v zstd >/dev/null 2>&1; then echo yes; else echo no; fi'
     );
     if (r.code !== 0) return false;
     return r.stdout.trim() === 'yes';
@@ -92,7 +92,11 @@ export async function hostHasZstd(address, hostName) {
 // existing cache entry.
 export async function refreshHostZstd(address, hostName) {
   if (!localHasZstd()) {
-    saveCache(hostName, {zstd: false, probedAt: new Date().toISOString(), note: 'local zstd missing'});
+    saveCache(hostName, {
+      zstd: false,
+      probedAt: new Date().toISOString(),
+      note: 'local zstd missing'
+    });
     return false;
   }
   const ok = await probeRemoteZstd(address);

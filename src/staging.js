@@ -32,11 +32,11 @@ import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
 
-const WRAPPER_LOCAL   = join(homedir(), '.local', 'libs', 'playbash-wrap.py');
-const HELPER_LOCAL    = join(homedir(), '.local', 'libs', 'playbash.sh');
-const PLAYBOOK_DIR   = join(homedir(), '.local', 'bin');
-const WRAPPER_STAGED  = `${STAGING_DIR}/playbash-wrap.py`;
-const CACHE_DIR       = join(homedir(), '.cache', 'playbash', 'staging');
+const WRAPPER_LOCAL = join(homedir(), '.local', 'libs', 'playbash-wrap.py');
+const HELPER_LOCAL = join(homedir(), '.local', 'libs', 'playbash.sh');
+const PLAYBOOK_DIR = join(homedir(), '.local', 'bin');
+const WRAPPER_STAGED = `${STAGING_DIR}/playbash-wrap.py`;
+const CACHE_DIR = join(homedir(), '.cache', 'playbash', 'staging');
 
 // Directory playbook names go into shell command lines (rm -rf, mkdir, tar
 // extract). Restrict to a safe character set, and reserve names that would
@@ -55,7 +55,10 @@ const RESERVED_DIR_NAMES = new Set(['playbash-wrap.py', 'playbash.sh']);
 // to the runner's whole process group, so an ssh left in that group
 // (another host's staging or sidecar fetch) would die with it.
 export function sshRun(address, remoteCmd, options) {
-  return runChild('ssh', ['-o', 'BatchMode=yes', address, '--', remoteCmd], {...options, detached: true});
+  return runChild('ssh', ['-o', 'BatchMode=yes', address, '--', remoteCmd], {
+    ...options,
+    detached: true
+  });
 }
 
 // sshRun's counterpart for this machine: the same command through a local sh.
@@ -68,7 +71,7 @@ function runChild(command, args, {input, raw, detached = false} = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawn(command, args, {
       stdio: [input != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      detached,
+      detached
     });
     // Registered so that cancelling everything kills it, detached or not.
     registerChild(proc);
@@ -122,10 +125,12 @@ async function stageWrapper(address, hostName) {
   const r = await sshRun(
     address,
     `mkdir -p ${STAGING_DIR} && ${receive} && chmod +x ${WRAPPER_STAGED}`,
-    {input: body},
+    {input: body}
   );
   if (r.code !== 0) {
-    throw new Error(`failed to stage wrapper on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`);
+    throw new Error(
+      `failed to stage wrapper on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`
+    );
   }
 }
 
@@ -144,11 +149,9 @@ async function probeRemoteShas(address, fileNames) {
     'import hashlib,sys',
     'for f in sys.argv[1:]:',
     ' try:print(hashlib.sha256(open(f,"rb").read()).hexdigest(),f.rsplit("/",1)[-1])',
-    ' except:pass',
+    ' except:pass'
   ].join('\n');
-  const quoted = fileNames
-    .map(n => `${STAGING_DIR}/${shellQuote(n)}`)
-    .join(' ');
+  const quoted = fileNames.map(n => `${STAGING_DIR}/${shellQuote(n)}`).join(' ');
   const r = await sshRun(address, `python3 -c '${pyScript}' ${quoted}`);
   const shas = new Map();
   if (r.code === 0) {
@@ -169,7 +172,7 @@ async function probeRemoteShas(address, fileNames) {
 async function uploadStagedFiles(address, hostName, files) {
   const remoteShas = await probeRemoteShas(
     address,
-    files.map(f => f.name),
+    files.map(f => f.name)
   );
   const needed = files.filter(f => remoteShas.get(f.name) !== f.sha);
   if (needed.length === 0) return;
@@ -198,7 +201,7 @@ async function uploadStagedFiles(address, hostName, files) {
   for (let i = 0; i < results.length; i++) {
     if (results[i].code !== 0) {
       throw new Error(
-        `failed to stage ${needed[i].name} on ${hostName}: ${results[i].stderr.trim() || `exit ${results[i].code}`}`,
+        `failed to stage ${needed[i].name} on ${hostName}: ${results[i].stderr.trim() || `exit ${results[i].code}`}`
       );
     }
   }
@@ -210,8 +213,13 @@ function libFileDescriptors() {
   const wrapperContent = readFileSync(WRAPPER_LOCAL);
   const helperContent = readFileSync(HELPER_LOCAL);
   return [
-    {name: 'playbash-wrap.py', content: wrapperContent, sha: fileSha(wrapperContent), executable: true},
-    {name: 'playbash.sh',      content: helperContent,  sha: fileSha(helperContent),  executable: false},
+    {
+      name: 'playbash-wrap.py',
+      content: wrapperContent,
+      sha: fileSha(wrapperContent),
+      executable: true
+    },
+    {name: 'playbash.sh', content: helperContent, sha: fileSha(helperContent), executable: false}
   ];
 }
 
@@ -230,7 +238,7 @@ export async function stagePlaybookFiles(address, hostName, playbookName, custom
 
   const files = [
     ...libFileDescriptors(),
-    {name: remoteName, content: playbookContent, sha: fileSha(playbookContent), executable: true},
+    {name: remoteName, content: playbookContent, sha: fileSha(playbookContent), executable: true}
   ];
   await uploadStagedFiles(address, hostName, files);
   return remoteName;
@@ -251,14 +259,10 @@ export async function stagePlaybookFiles(address, hostName, playbookName, custom
 export async function stagePlaybookDir(address, hostName, localDir) {
   const dirName = pathBasename(localDir.replace(/\/+$/, ''));
   if (!dirName || !SAFE_DIR_NAME_RE.test(dirName)) {
-    throw new Error(
-      `invalid playbook directory name "${dirName}" — must match [a-zA-Z0-9._-]+`,
-    );
+    throw new Error(`invalid playbook directory name "${dirName}" — must match [a-zA-Z0-9._-]+`);
   }
   if (RESERVED_DIR_NAMES.has(dirName)) {
-    throw new Error(
-      `playbook directory name "${dirName}" conflicts with a staged library file`,
-    );
+    throw new Error(`playbook directory name "${dirName}" conflicts with a staged library file`);
   }
 
   // Stage wrapper + helper at the staging root (probe + conditional upload).
@@ -275,12 +279,11 @@ export async function stagePlaybookDir(address, hostName, localDir) {
   const remoteDir = `${STAGING_DIR}/${dirName}`;
   const extractCmd = compress ? `zstd -d | tar xf - -C ${remoteDir}` : `tar xf - -C ${remoteDir}`;
   const cmd =
-    `mkdir -p ${STAGING_DIR} && rm -rf ${remoteDir} && ` +
-    `mkdir -p ${remoteDir} && ${extractCmd}`;
+    `mkdir -p ${STAGING_DIR} && rm -rf ${remoteDir} && ` + `mkdir -p ${remoteDir} && ${extractCmd}`;
   const r = await sshRun(address, cmd, {input: tarBuf});
   if (r.code !== 0) {
     throw new Error(
-      `failed to stage directory ${localDir} on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`,
+      `failed to stage directory ${localDir} on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`
     );
   }
 
@@ -302,7 +305,7 @@ export function tarDirToBuffer(localDir, compress) {
   return new Promise((resolve, reject) => {
     const tar = spawn('tar', ['cf', '-', '-C', localDir, '.'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true, // out of reach of a single Ctrl-C, as in runChild
+      detached: true // out of reach of a single Ctrl-C, as in runChild
     });
     tar.on('error', reject);
 
@@ -312,14 +315,21 @@ export function tarDirToBuffer(localDir, compress) {
     const chunks = [];
     source.on('data', c => chunks.push(c));
 
-    let tarCode = null, ended = false;
+    let tarCode = null,
+      ended = false;
     const maybeSettle = () => {
       if (tarCode === null || !ended) return;
       if (tarCode !== 0) reject(new Error(`tar exit ${tarCode}`));
       else resolve(Buffer.concat(chunks));
     };
-    tar.on('close', code => { tarCode = code; maybeSettle(); });
-    source.on('end', () => { ended = true; maybeSettle(); });
+    tar.on('close', code => {
+      tarCode = code;
+      maybeSettle();
+    });
+    source.on('end', () => {
+      ended = true;
+      maybeSettle();
+    });
   });
 }
 
@@ -357,11 +367,11 @@ export function decompressBuffer(data) {
 export function extractTarFromBuffer(data, localPath, decompress) {
   return new Promise((resolve, reject) => {
     const tar = spawn('tar', ['xf', '-', '-C', localPath], {
-      stdio: ['pipe', 'ignore', 'pipe'],
+      stdio: ['pipe', 'ignore', 'pipe']
     });
     tar.on('error', reject);
     tar.on('close', code =>
-      code === 0 ? resolve() : reject(new Error(`tar extract exit ${code}`)),
+      code === 0 ? resolve() : reject(new Error(`tar extract exit ${code}`))
     );
 
     if (decompress) {

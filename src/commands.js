@@ -84,23 +84,41 @@ export function cmdLog(hostArg, commandArg) {
 function collectLogEntries(root) {
   const entries = []; // [{host, command, path, size, mtime}]
   let dirItems;
-  try { dirItems = readdirSync(root, {withFileTypes: true}); } catch { return entries; }
+  try {
+    dirItems = readdirSync(root, {withFileTypes: true});
+  } catch {
+    return entries;
+  }
   for (const e of dirItems) {
     const p = join(root, e.name);
     if (e.isDirectory()) {
       // Nested layout: host → command → *.log
       let commands;
-      try { commands = readdirSync(p, {withFileTypes: true}); } catch { continue; }
+      try {
+        commands = readdirSync(p, {withFileTypes: true});
+      } catch {
+        continue;
+      }
       for (const cmd of commands) {
         if (!cmd.isDirectory()) continue;
         const cmdDir = join(p, cmd.name);
         let logs;
-        try { logs = readdirSync(cmdDir); } catch { continue; }
+        try {
+          logs = readdirSync(cmdDir);
+        } catch {
+          continue;
+        }
         for (const f of logs) {
           if (!f.endsWith('.log')) continue;
           try {
             const st = statSync(join(cmdDir, f));
-            entries.push({host: e.name, command: cmd.name, path: join(cmdDir, f), size: st.size, mtime: st.mtimeMs});
+            entries.push({
+              host: e.name,
+              command: cmd.name,
+              path: join(cmdDir, f),
+              size: st.size,
+              mtime: st.mtimeMs
+            });
           } catch {}
         }
       }
@@ -137,14 +155,14 @@ function groupBy(entries, keyFn) {
 
 function printTable(rows, indent = '') {
   if (rows.length === 0) return;
-  const widths = rows[0].map((_, col) =>
-    Math.max(...rows.map(r => stripAnsi(r[col]).length))
-  );
+  const widths = rows[0].map((_, col) => Math.max(...rows.map(r => stripAnsi(r[col]).length)));
   for (const row of rows) {
-    const line = row.map((cell, i) => {
-      const pad = widths[i] - stripAnsi(cell).length;
-      return i === 0 ? cell + ' '.repeat(pad) : ' '.repeat(pad) + cell;
-    }).join('  ');
+    const line = row
+      .map((cell, i) => {
+        const pad = widths[i] - stripAnsi(cell).length;
+        return i === 0 ? cell + ' '.repeat(pad) : ' '.repeat(pad) + cell;
+      })
+      .join('  ');
     process.stdout.write(`${indent}${line}\n`);
   }
 }
@@ -171,7 +189,11 @@ export function cmdLogStats(hostArg, commandArg, byCommand) {
       const rows = [...byCmd.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([cmd, s]) => [cmd, `${s.files}`, humanSize(s.bytes)]);
-      rows.unshift([`${COLOR.dim}command${COLOR.reset}`, `${COLOR.dim}files${COLOR.reset}`, `${COLOR.dim}size${COLOR.reset}`]);
+      rows.unshift([
+        `${COLOR.dim}command${COLOR.reset}`,
+        `${COLOR.dim}files${COLOR.reset}`,
+        `${COLOR.dim}size${COLOR.reset}`
+      ]);
       printTable(rows, '  ');
     } else {
       // Global --by-command: per-host, each with per-command sub-table
@@ -200,14 +222,18 @@ export function cmdLogStats(hostArg, commandArg, byCommand) {
     const rows = [...byHost.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([host, s]) => [host, `${s.files}`, humanSize(s.bytes)]);
-    rows.unshift([`${COLOR.dim}host${COLOR.reset}`, `${COLOR.dim}files${COLOR.reset}`, `${COLOR.dim}size${COLOR.reset}`]);
+    rows.unshift([
+      `${COLOR.dim}host${COLOR.reset}`,
+      `${COLOR.dim}files${COLOR.reset}`,
+      `${COLOR.dim}size${COLOR.reset}`
+    ]);
     printTable(rows, '  ');
   }
 
   const totalBytes = entries.reduce((s, e) => s + e.size, 0);
   process.stdout.write(
     `\n${COLOR.bold}${entries.length}${COLOR.reset} log file${entries.length === 1 ? '' : 's'}, ` +
-    `${COLOR.bold}${humanSize(totalBytes)}${COLOR.reset} in ${LOG_DIR}\n`
+      `${COLOR.bold}${humanSize(totalBytes)}${COLOR.reset} in ${LOG_DIR}\n`
   );
 }
 
@@ -218,21 +244,38 @@ function parseAge(str) {
   if (!m) return null;
   const n = parseInt(m[1], 10);
   const unit = m[2];
-  const ms = unit === 'w' ? n * 604800000 : unit === 'd' ? n * 86400000 : unit === 'h' ? n * 3600000 : n * 60000;
+  const ms =
+    unit === 'w'
+      ? n * 604800000
+      : unit === 'd'
+        ? n * 86400000
+        : unit === 'h'
+          ? n * 3600000
+          : n * 60000;
   return ms;
 }
 
 // Remove empty directories bottom-up under root (but not root itself).
 function pruneEmptyDirs(dir) {
   let entries;
-  try { entries = readdirSync(dir, {withFileTypes: true}); } catch { return; }
+  try {
+    entries = readdirSync(dir, {withFileTypes: true});
+  } catch {
+    return;
+  }
   for (const e of entries) {
     if (e.isDirectory()) pruneEmptyDirs(join(dir, e.name));
   }
   // Re-read after children may have been removed
-  try { entries = readdirSync(dir); } catch { return; }
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
   if (entries.length === 0) {
-    try { rmdirSync(dir); } catch {}
+    try {
+      rmdirSync(dir);
+    } catch {}
   }
 }
 
@@ -269,7 +312,9 @@ export function cmdLogPrune(hostArg, commandArg, ageStr, apply, verbose) {
     return;
   }
 
-  let deleted = 0, freedBytes = 0, errors = 0;
+  let deleted = 0,
+    freedBytes = 0,
+    errors = 0;
   for (const e of old) {
     try {
       unlinkSync(e.path);
@@ -334,9 +379,7 @@ export async function cmdHosts() {
     );
     const self = new Set(hostNames.filter((_, i) => selfFlags[i]));
     const width = Math.max(...hostNames.map(n => n.length));
-    const addrWidth = Math.max(
-      ...hostNames.map(n => inv.hosts.get(n).address.length)
-    );
+    const addrWidth = Math.max(...hostNames.map(n => inv.hosts.get(n).address.length));
     const line = name => {
       const addr = inv.hosts.get(name).address;
       const tag = self.has(name) ? '  (self)' : '';

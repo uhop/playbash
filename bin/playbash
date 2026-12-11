@@ -123,7 +123,7 @@ try {
       verbose: {type: 'boolean', default: false},
       'bash-completion': {type: 'boolean', default: false},
       version: {type: 'boolean', short: 'v', default: false},
-    help: {type: 'boolean', short: 'h', default: false}
+      help: {type: 'boolean', short: 'h', default: false}
     },
     allowPositionals: true
   }));
@@ -131,13 +131,8 @@ try {
   if (err.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' && /--prune/.test(err.message)) {
     die('--prune requires an age value (e.g. --prune 7d)');
   }
-  if (
-    err.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' &&
-    /'--self'/.test(err.message)
-  ) {
-    die(
-      '--self is gone: add @self to the target list (for example, all,@self)'
-    );
+  if (err.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' && /'--self'/.test(err.message)) {
+    die('--self is gone: add @self to the target list (for example, all,@self)');
   }
   die(err.message);
 }
@@ -148,9 +143,7 @@ const linesFlag =
     ? (() => {
         const n = parseInt(values.lines, 10);
         if (!Number.isFinite(n) || n < 0)
-          die(
-            `--lines must be a non-negative integer (0 disables the rectangle)`
-          );
+          die(`--lines must be a non-negative integer (0 disables the rectangle)`);
         return n;
       })()
     : null;
@@ -194,8 +187,7 @@ async function resolveAndValidate(targetArg) {
   const {targets, skipped} = await filterSelf(resolved);
 
   if (targets.length === 0) {
-    if (skipped.length > 0)
-      die(`all targets resolved to self; add @self to include`);
+    if (skipped.length > 0) die(`all targets resolved to self; add @self to include`);
     die('target list resolved to nothing');
   }
 
@@ -207,7 +199,7 @@ async function resolveAndValidate(targetArg) {
   }
 
   const offlineNames = new Set();
-  const offlineReasons = new Map();   // name → short reason from ssh stderr
+  const offlineReasons = new Map(); // name → short reason from ssh stderr
   if (!values['no-precheck']) {
     // @self targets run locally — skip the SSH connectivity check for them.
     const remoteTargets = targets.filter(t => !t.isSelf);
@@ -220,9 +212,7 @@ async function resolveAndValidate(targetArg) {
           const r = offlineReasons.get(n);
           return r && r !== 'offline' ? `${n} (${r})` : n;
         });
-        process.stderr.write(
-          `${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`
-        );
+        process.stderr.write(`${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`);
       }
       if (offlineNames.size === remoteTargets.length && !targets.some(t => t.isSelf))
         die('all targets are unreachable');
@@ -264,19 +254,17 @@ function promptPassword() {
     buf.fill(0); // clear password bytes from the read buffer
     return pw;
   } finally {
-    try { execSync('stty echo', {stdio: [fd, fd, fd]}); } catch {}
+    try {
+      execSync('stty echo', {stdio: [fd, fd, fd]});
+    } catch {}
     closeSync(fd);
   }
 }
 
 // Shared dispatcher for `run`, `push`, `debug`, and `exec`.
 async function dispatch({job, targetArg, rectHeight, verbose, report, push, sudoPassword}) {
-  const {
-    targets,
-    offlineNames,
-    offlineReasons,
-    parallelLimit
-  } = await resolveAndValidate(targetArg);
+  const {targets, offlineNames, offlineReasons, parallelLimit} =
+    await resolveAndValidate(targetArg);
 
   // Pick single-host vs fan-out based on the *post-self-filter* target
   // count. A two-host call where one target is self and @self is not in
@@ -336,8 +324,7 @@ switch (command) {
     break;
   }
   case 'log': {
-    if (rest.length > 2)
-      die(`log takes at most two arguments: [host] [command]`);
+    if (rest.length > 2) die(`log takes at most two arguments: [host] [command]`);
     if (values.prune != null) {
       cmdLogPrune(rest[0], rest[1], values.prune, values.apply, values.verbose);
     } else if (values.stats) {
@@ -354,8 +341,7 @@ switch (command) {
   }
   case 'run':
   case 'debug': {
-    if (rest.length !== 2)
-      die(`${command} takes <targets> <playbook>\n${USAGE}`);
+    if (rest.length !== 2) die(`${command} takes <targets> <playbook>\n${USAGE}`);
     const [targetArg, playbookArg] = rest;
     const isCustomPath = playbookArg.includes('/');
     // Captured here once and passed via the job as `customPathKind`;
@@ -381,12 +367,9 @@ switch (command) {
         );
       }
     } else {
-      if (!/^[a-zA-Z0-9._-]+$/.test(playbookArg))
-        die(`invalid playbook name "${playbookArg}"`);
+      if (!/^[a-zA-Z0-9._-]+$/.test(playbookArg)) die(`invalid playbook name "${playbookArg}"`);
     }
-    const playbook = isCustomPath
-      ? basename(playbookArg.replace(/\/+$/, ''))
-      : playbookArg;
+    const playbook = isCustomPath ? basename(playbookArg.replace(/\/+$/, '')) : playbookArg;
     const customPath = isCustomPath ? playbookArg : null;
     if (command === 'debug' && linesFlag != null)
       die('debug does not accept -n — use "run <targets> <playbook> -n N" for a rectangle');

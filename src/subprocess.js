@@ -33,7 +33,9 @@ export function run(cmd, args, {timeoutMs} = {}) {
     if (timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true;
-        try { proc.kill('SIGKILL'); } catch {}
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
       }, timeoutMs);
     }
     proc.on('close', code => {

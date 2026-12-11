@@ -24,7 +24,16 @@
 
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {accessSync, constants, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync} from 'node:fs';
+import {
+  accessSync,
+  constants,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync
+} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
@@ -35,7 +44,7 @@ import {
   StatusBoard,
   buildStatusLine,
   sanitizeForRect,
-  truncateStatus,
+  truncateStatus
 } from './render.js';
 import {isSelfAddress} from './inventory.js';
 import {
@@ -44,21 +53,10 @@ import {
   formatPlainReport,
   parseSidecar,
   renderAggregated,
-  renderSummary,
+  renderSummary
 } from './sidecar.js';
-import {
-  ensureWrapper,
-  sshRun,
-  stagePlaybookDir,
-  stagePlaybookFiles,
-} from './staging.js';
-import {
-  LOG_DIR,
-  PLAYBOOK_DIR,
-  PLAYBOOK_PREFIX,
-  STAGING_DIR,
-  WRAPPER_MANAGED,
-} from './paths.js';
+import {ensureWrapper, sshRun, stagePlaybookDir, stagePlaybookFiles} from './staging.js';
+import {LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX, STAGING_DIR, WRAPPER_MANAGED} from './paths.js';
 import {die} from './errors.js';
 import {shellQuotePath} from './shell-escape.js';
 import {run} from './subprocess.js';
@@ -148,14 +146,19 @@ function killAllChildren(sig) {
 function remoteSignal(address, script) {
   return new Promise(resolve => {
     let done = false;
-    const finish = ok => { if (!done) { done = true; resolve(ok); } };
+    const finish = ok => {
+      if (!done) {
+        done = true;
+        resolve(ok);
+      }
+    };
     let proc;
     try {
-      proc = spawn('ssh', [
-        '-o', 'BatchMode=yes',
-        '-o', 'ConnectTimeout=3',
-        address, '--', script,
-      ], {stdio: ['ignore', 'ignore', 'ignore'], detached: true});
+      proc = spawn(
+        'ssh',
+        ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', address, '--', script],
+        {stdio: ['ignore', 'ignore', 'ignore'], detached: true}
+      );
     } catch {
       finish(false);
       return;
@@ -163,7 +166,9 @@ function remoteSignal(address, script) {
     proc.on('error', () => finish(false));
     proc.on('close', code => finish(code === 0));
     setTimeout(() => {
-      try { proc.kill('SIGKILL'); } catch {}
+      try {
+        proc.kill('SIGKILL');
+      } catch {}
       finish(false);
     }, 4000).unref();
   });
@@ -208,8 +213,7 @@ function interruptHost(hostName) {
 }
 
 function describeInterrupt(hostName, outcome) {
-  if (!outcome)
-    return `Ctrl-C: ${hostName} had finished; nothing sent · ${INTERRUPT_HINT}`;
+  if (!outcome) return `Ctrl-C: ${hostName} had finished; nothing sent · ${INTERRUPT_HINT}`;
   if (outcome.kind === 'section')
     return `Ctrl-C: sent an interrupt to ${hostName}'s current section · ${INTERRUPT_HINT}`;
   if (outcome.kind === 'host')
@@ -217,8 +221,7 @@ function describeInterrupt(hostName, outcome) {
   return `Ctrl-C: ${hostName} is still starting; nothing sent · ${INTERRUPT_HINT}`;
 }
 
-const undelivered = hostName =>
-  `Ctrl-C: the interrupt did not reach ${hostName}`;
+const undelivered = hostName => `Ctrl-C: the interrupt did not reach ${hostName}`;
 
 let cleaningUp = false;
 process.on('SIGINT', () => {
@@ -258,10 +261,7 @@ function cancelAll(sig) {
 async function cleanupAndExit(remoteEntries) {
   if (remoteEntries.length > 0) {
     const kills = remoteEntries.map(e => killRemoteWrapper(e.address, e.remotePid));
-    await Promise.race([
-      Promise.all(kills),
-      new Promise(r => setTimeout(r, 2000)),
-    ]);
+    await Promise.race([Promise.all(kills), new Promise(r => setTimeout(r, 2000))]);
   } else {
     // Match the old 500ms grace for local-only cleanups.
     await new Promise(r => setTimeout(r, 500));
@@ -278,13 +278,13 @@ function classifySshFailure(stderr, timedOut) {
   if (timedOut) return 'timeout';
   const s = stderr.toLowerCase();
   if (s.includes('host key verification failed')) return 'host key';
-  if (s.includes('permission denied'))            return 'auth denied';
-  if (s.includes('connection timed out'))          return 'timeout';
-  if (s.includes('connection refused'))            return 'refused';
-  if (s.includes('no route to host'))              return 'no route';
+  if (s.includes('permission denied')) return 'auth denied';
+  if (s.includes('connection timed out')) return 'timeout';
+  if (s.includes('connection refused')) return 'refused';
+  if (s.includes('no route to host')) return 'no route';
   if (s.includes('could not resolve hostname') || s.includes('name or service not known'))
     return 'unknown host';
-  if (s.includes('kex_exchange_identification'))   return 'connection drop';
+  if (s.includes('kex_exchange_identification')) return 'connection drop';
   return 'offline';
 }
 
@@ -295,14 +295,19 @@ export async function probeConnectivity(targets) {
   const results = await Promise.all(
     targets.map(async ({name, address}) => {
       const r = await run('ssh', [
-        '-o', 'BatchMode=yes',
-        '-o', 'ConnectTimeout=2',
-        address, '--', 'true'
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=2',
+        address,
+        '--',
+        'true'
       ]);
       return {
-        name, address,
+        name,
+        address,
         online: r.code === 0,
-        reason: r.code === 0 ? null : classifySshFailure(r.stderr, r.timedOut),
+        reason: r.code === 0 ? null : classifySshFailure(r.stderr, r.timedOut)
       };
     })
   );
@@ -311,7 +316,7 @@ export async function probeConnectivity(targets) {
   return {
     online: results.filter(r => r.online).map(({name, address}) => ({name, address})),
     offline: results.filter(r => !r.online).map(({name, address}) => ({name, address})),
-    reasons,
+    reasons
   };
 }
 
@@ -369,9 +374,7 @@ function buildRemoteCommand({
 function buildExecCommand({cols, rows, command, wrapperPath, installed}) {
   const escaped = command.replace(/'/g, "'\\''");
   return (
-    (installed
-      ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; `
-      : '') +
+    (installed ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; ` : '') +
     `LC_ALL=C ` +
     `PLAYBASH_WRAP_FEATURES=int ` +
     `COLUMNS=${cols} LINES=${rows} ` +
@@ -443,14 +446,7 @@ function stdinWatchTimeoutMs() {
 //
 // Throws on spawn failure; sidecar fetch errors are non-fatal (logged to
 // stderr) and result in an empty event list.
-async function runHost({
-  playbook,
-  hostName,
-  makeChild,
-  getSidecarText,
-  onChunk,
-  sudoPassword
-}) {
+async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, sudoPassword}) {
   const cols = process.stdout.columns || 80;
   const rows = process.stdout.rows || 24;
 
@@ -527,9 +523,16 @@ async function runHost({
         // Under ssh ControlMaster, SIGTERM kills the mux client but the
         // master may keep the channel's pipes open. Destroying the stdio
         // streams unblocks the 'close' event so runHost can resolve.
-        try { child.stdout.destroy(); } catch {}
-        try { child.stderr.destroy(); } catch {}
-        if (child.stdin) try { child.stdin.destroy(); } catch {}
+        try {
+          child.stdout.destroy();
+        } catch {}
+        try {
+          child.stderr.destroy();
+        } catch {}
+        if (child.stdin)
+          try {
+            child.stdin.destroy();
+          } catch {}
         killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), STDIN_KILL_GRACE_MS);
       };
 
@@ -547,10 +550,7 @@ async function runHost({
         if (entry.features.has('int')) {
           return {
             kind: 'section',
-            delivered: remoteSignal(
-              entry.address,
-              `kill -USR1 ${entry.remotePid}`
-            )
+            delivered: remoteSignal(entry.address, `kill -USR1 ${entry.remotePid}`)
           };
         }
         killChild('interrupted');
@@ -562,10 +562,7 @@ async function runHost({
       // capped at 5s, floored at 1s — so a 90s threshold polls every
       // 5s, a 2s test threshold polls every 1s.
       if (idleTimeoutMs > 0) {
-        const pollMs = Math.max(
-          1000,
-          Math.min(5000, Math.floor(idleTimeoutMs / 2))
-        );
+        const pollMs = Math.max(1000, Math.min(5000, Math.floor(idleTimeoutMs / 2)));
         idleTimer = setInterval(() => {
           if (stuckReason) return;
           if (Date.now() - lastChunkAt > idleTimeoutMs) killChild('idle');
@@ -576,9 +573,7 @@ async function runHost({
       const WRONG_PASSWORD_RE = /Sorry, try again|Authentication failed/;
 
       const checkForStuck = chunk => {
-        recentBuf = (recentBuf + chunk.toString('utf8')).slice(
-          -STDIN_RECENT_BUF_MAX
-        );
+        recentBuf = (recentBuf + chunk.toString('utf8')).slice(-STDIN_RECENT_BUF_MAX);
         if (stuckReason) return;
 
         // Count how many password prompts have appeared so far.
@@ -588,7 +583,9 @@ async function runHost({
         if (sudoPassword) {
           // Inject on the first prompt only.
           if (sudoInjections === 0 && promptCount >= 1) {
-            try { child.stdin.write(sudoPassword + '\n'); } catch {}
+            try {
+              child.stdin.write(sudoPassword + '\n');
+            } catch {}
             sudoInjections = 1;
             return;
           }
@@ -627,7 +624,9 @@ async function runHost({
         preambleBuf = Buffer.concat([preambleBuf, chunk]);
         const nl = preambleBuf.indexOf(0x0a);
         if (nl < 0 && preambleBuf.length < 256) return null; // wait for more
-        const head = preambleBuf.subarray(0, nl >= 0 ? nl + 1 : preambleBuf.length).toString('utf8');
+        const head = preambleBuf
+          .subarray(0, nl >= 0 ? nl + 1 : preambleBuf.length)
+          .toString('utf8');
         const m = head.match(PREAMBLE_RE);
         let rest;
         if (m && nl >= 0) {
@@ -712,9 +711,7 @@ async function runHost({
       const text = await getSidecarText();
       events = parseSidecar(text, hostName);
     } catch (err) {
-      process.stderr.write(
-        `playbash: failed to fetch sidecar for ${hostName}: ${err.message}\n`
-      );
+      process.stderr.write(`playbash: failed to fetch sidecar for ${hostName}: ${err.message}\n`);
     }
   }
 
@@ -726,7 +723,7 @@ async function runHost({
   if (stuckReason && stuckReason !== 'interrupted') {
     const stuckEvent = {
       ts: new Date().toISOString(),
-      level: 'action',
+      level: 'action'
     };
     if (stuckReason === 'sudo') {
       stuckEvent.kind = 'needs-sudo';
@@ -753,16 +750,16 @@ async function runHost({
   const statusWord = noExec
     ? 'skipped'
     : stuckReason
-    ? stuckReason === 'sudo'
-      ? 'needs sudo'
-      : stuckReason === 'wrong password'
-        ? 'wrong password'
-        : stuckReason === 'interrupted'
-          ? 'interrupted'
-          : 'stuck (idle)'
-    : result.signal
-      ? `signal ${result.signal}`
-      : `exit ${result.code}`;
+      ? stuckReason === 'sudo'
+        ? 'needs sudo'
+        : stuckReason === 'wrong password'
+          ? 'wrong password'
+          : stuckReason === 'interrupted'
+            ? 'interrupted'
+            : 'stuck (idle)'
+      : result.signal
+        ? `signal ${result.signal}`
+        : `exit ${result.code}`;
 
   return {
     result,
@@ -1014,7 +1011,14 @@ function makeReportPath(baseDir) {
 //   playbook=null  → exec mode: stage the wrapper alone via ensureWrapper
 //   playbook=set   → playbook mode: stage wrapper + helper + playbook (or
 //                    directory tree) via stagePlaybook*
-async function prepareRemoteJob({playbook, customPath, customPathKind, hostName, address, installed}) {
+async function prepareRemoteJob({
+  playbook,
+  customPath,
+  customPathKind,
+  hostName,
+  address,
+  installed
+}) {
   if (installed) {
     return {
       wrapperPath: WRAPPER_MANAGED,
@@ -1035,9 +1039,10 @@ async function prepareRemoteJob({playbook, customPath, customPathKind, hostName,
   // Trust the dispatcher's pre-computed kind for non-templated paths; only
   // templated paths (customPathKind === null) need per-host validation here.
   if (resolvedPath) kind = customPathKind ?? validateCustomPlaybookPath(resolvedPath); // throws
-  const remoteName = kind === 'dir'
-    ? await stagePlaybookDir(address, hostName, resolvedPath)
-    : await stagePlaybookFiles(address, hostName, playbook, resolvedPath);
+  const remoteName =
+    kind === 'dir'
+      ? await stagePlaybookDir(address, hostName, resolvedPath)
+      : await stagePlaybookFiles(address, hostName, playbook, resolvedPath);
   return {
     wrapperPath: `${STAGING_DIR}/playbash-wrap.py`,
     playbookPath: `${STAGING_DIR}/${remoteName}`,
@@ -1086,10 +1091,11 @@ function prepareLocalJob({playbook, command, customPath, customPathKind, hostNam
   }
   const spawnOpts = sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS;
   return {
-    makeChild: ({cols, rows}) => spawn(childCmd, childArgs, {
-      ...spawnOpts,
-      env: {...baseEnv, COLUMNS: String(cols), LINES: String(rows)}
-    }),
+    makeChild: ({cols, rows}) =>
+      spawn(childCmd, childArgs, {
+        ...spawnOpts,
+        env: {...baseEnv, COLUMNS: String(cols), LINES: String(rows)}
+      }),
     getSidecarText: makeLocalSidecarFetcher(reportPath)
   };
 }
@@ -1121,8 +1127,12 @@ function makeLocalSidecarFetcher(reportPath) {
   if (!reportPath) return async () => '';
   return async () => {
     let text = '';
-    try { text = readFileSync(reportPath, 'utf8'); } catch {}
-    try { unlinkSync(reportPath); } catch {}
+    try {
+      text = readFileSync(reportPath, 'utf8');
+    } catch {}
+    try {
+      unlinkSync(reportPath);
+    } catch {}
     return text;
   };
 }
@@ -1150,7 +1160,16 @@ function remoteAttempt({job, playbook, command, hostName, address, sudoPassword}
 
 // The attempts for one remote host: the installed copies first, with a
 // pushed second attempt when the host has none; `push` stages from the start.
-async function remoteAttempts({playbook, command, customPath, customPathKind, hostName, address, push, sudoPassword}) {
+async function remoteAttempts({
+  playbook,
+  command,
+  customPath,
+  customPathKind,
+  hostName,
+  address,
+  push,
+  sudoPassword
+}) {
   const attemptFor = async installed =>
     remoteAttempt({
       job: await prepareRemoteJob({
@@ -1281,11 +1300,7 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
           process.stderr.write(`  ${line}\n`);
         }
       }
-      if (
-        slot.state !== 'ok' &&
-        !slot.isOffline &&
-        slot.statusWord !== 'skipped'
-      ) {
+      if (slot.state !== 'ok' && !slot.isOffline && slot.statusWord !== 'skipped') {
         if (slot.logPath) {
           process.stderr.write(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
         }
@@ -1302,21 +1317,15 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
   }
 
   // Footer line + cross-host aggregation.
-  const ranSlots = slots.filter(
-    s => !s.isOffline && s.statusWord !== 'skipped'
-  );
+  const ranSlots = slots.filter(s => !s.isOffline && s.statusWord !== 'skipped');
   const totalElapsed =
-    ranSlots.length > 0
-      ? ((Date.now() - ranSlots[0].startedAt) / 1000).toFixed(1)
-      : '0.0';
+    ranSlots.length > 0 ? ((Date.now() - ranSlots[0].startedAt) / 1000).toFixed(1) : '0.0';
   const summaryParts = [];
   if (okCount > 0) summaryParts.push(`${okCount} ok`);
   if (failCount > 0)
     summaryParts.push(`${COLOR.bold}${COLOR.red}${failCount} failed${COLOR.reset}`);
-  if (skippedCount > 0)
-    summaryParts.push(`${COLOR.dim}${skippedCount} skipped${COLOR.reset}`);
-  if (offlineCount > 0)
-    summaryParts.push(`${COLOR.dim}${offlineCount} offline${COLOR.reset}`);
+  if (skippedCount > 0) summaryParts.push(`${COLOR.dim}${skippedCount} skipped${COLOR.reset}`);
+  if (offlineCount > 0) summaryParts.push(`${COLOR.dim}${offlineCount} offline${COLOR.reset}`);
   process.stderr.write(
     `\n${COLOR.dim}done in ${totalElapsed}s${COLOR.reset} · ${summaryParts.join(', ')}\n`
   );
@@ -1360,8 +1369,7 @@ export async function runFanout({
             const name = board.focusAt(at - INTERRUPT_LOOKBACK_MS);
             if (!name) return false;
             const outcome = interruptHost(name);
-            if (outcome?.kind === 'section')
-              board.pinFocus(name, INTERRUPT_NOTICE_MS);
+            if (outcome?.kind === 'section') board.pinFocus(name, INTERRUPT_NOTICE_MS);
             board.note(describeInterrupt(name, outcome), INTERRUPT_NOTICE_MS);
             outcome?.delivered?.then(
               ok => ok || board.note(undelivered(name), INTERRUPT_NOTICE_MS)
@@ -1375,8 +1383,12 @@ export async function runFanout({
     if (offlineNames.has(slot.name)) {
       const reason = offlineReasons?.get(slot.name) || 'offline';
       board.hostFinished(slot.name, {
-        ok: false, statusWord: reason, isOffline: true,
-        events: [], logPath: '', elapsedMs: 0
+        ok: false,
+        statusWord: reason,
+        isOffline: true,
+        events: [],
+        logPath: '',
+        elapsedMs: 0
       });
       return;
     }
@@ -1388,16 +1400,23 @@ export async function runFanout({
       try {
         const message = await transfer.fn(slot.name, slot.address);
         const summary = {
-          ok: true, statusWord: '', events: [], logPath: '', elapsedMs: Date.now() - start
+          ok: true,
+          statusWord: '',
+          events: [],
+          logPath: '',
+          elapsedMs: Date.now() - start
         };
         if (message) summary.capturedOutput = message;
         board.hostFinished(slot.name, summary);
       } catch (err) {
         const detail = err.stderr ? `${err.message}\n${err.stderr}` : err.message;
         board.hostFinished(slot.name, {
-          ok: false, statusWord: truncateStatus(err.message),
+          ok: false,
+          statusWord: truncateStatus(err.message),
           capturedOutput: detail,
-          events: [], logPath: '', elapsedMs: Date.now() - start
+          events: [],
+          logPath: '',
+          elapsedMs: Date.now() - start
         });
       }
       return;
@@ -1409,7 +1428,11 @@ export async function runFanout({
     const resolvedPath = customPath ? expandTemplate(customPath, {host: slot.name}) : null;
     if (resolvedPath && !existsSync(resolvedPath)) {
       board.hostFinished(slot.name, {
-        ok: true, statusWord: 'skipped', events: [], logPath: '', elapsedMs: 0
+        ok: true,
+        statusWord: 'skipped',
+        events: [],
+        logPath: '',
+        elapsedMs: 0
       });
       return;
     }
@@ -1432,7 +1455,9 @@ export async function runFanout({
         board.hostFinished(slot.name, {
           ok: false,
           statusWord: customPath ? truncateStatus(err.message) : 'no script',
-          events: [], logPath: '', elapsedMs: 0
+          events: [],
+          logPath: '',
+          elapsedMs: 0
         });
         return;
       }
@@ -1450,8 +1475,11 @@ export async function runFanout({
         }));
       } catch (err) {
         board.hostFinished(slot.name, {
-          ok: false, statusWord: truncateStatus(err.message),
-          events: [], logPath: '', elapsedMs: 0
+          ok: false,
+          statusWord: truncateStatus(err.message),
+          events: [],
+          logPath: '',
+          elapsedMs: 0
         });
         return;
       }
@@ -1478,7 +1506,11 @@ export async function runFanout({
       board.hostFinished(slot.name, summary);
     } catch (err) {
       board.hostFinished(slot.name, {
-        ok: false, statusWord: 'spawn err', events: [], logPath: '', elapsedMs: 0
+        ok: false,
+        statusWord: 'spawn err',
+        events: [],
+        logPath: '',
+        elapsedMs: 0
       });
       process.stderr.write(`playbash: ${slot.name}: ${err.message}\n`);
     }

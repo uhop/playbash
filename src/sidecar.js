@@ -45,7 +45,9 @@ export function renderSummary(events, {verbose}) {
   for (const ev of byLevel.action) {
     const kind = ev.kind || 'unknown';
     const target = ev.target ? ` ${COLOR.dim}[${ev.target}]${COLOR.reset}` : '';
-    process.stderr.write(`  ${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${ev.msg}\n`);
+    process.stderr.write(
+      `  ${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${ev.msg}\n`
+    );
   }
   for (const ev of byLevel.warn) {
     const target = ev.target ? `${ev.target} ${COLOR.dim}·${COLOR.reset} ` : '';
@@ -101,10 +103,14 @@ export function renderAggregated(aggregated) {
     if (g.level === 'action') {
       const kind = g.kind || 'unknown';
       const target = g.target ? ` ${COLOR.dim}[${g.target}]${COLOR.reset}` : '';
-      process.stderr.write(`${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`);
+      process.stderr.write(
+        `${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
+      );
     } else {
       const target = g.target ? `${g.target} ${COLOR.dim}·${COLOR.reset} ` : '';
-      process.stderr.write(`${COLOR.orange}⚠${COLOR.reset} ${target}${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`);
+      process.stderr.write(
+        `${COLOR.orange}⚠${COLOR.reset} ${target}${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
+      );
     }
   }
 }
@@ -137,7 +143,15 @@ function formatHostEvents(events) {
 }
 
 // Single-host plain-text report.
-export function formatPlainReport({hostName, playbook, ok, statusWord, events, logPath, elapsedMs}) {
+export function formatPlainReport({
+  hostName,
+  playbook,
+  ok,
+  statusWord,
+  events,
+  logPath,
+  elapsedMs
+}) {
   const notable = actionableEvents(events);
   if (notable.length === 0 && ok) return '';
 
@@ -175,8 +189,8 @@ export function formatPlainFanoutReport(slots, {playbook}) {
   if (reportable.length === 0) return '';
 
   const okCount = slots.filter(s => s.state === 'ok').length;
-  const failCount = slots.filter(s =>
-    s.state !== 'ok' && !s.isOffline && s.statusWord !== 'skipped'
+  const failCount = slots.filter(
+    s => s.state !== 'ok' && !s.isOffline && s.statusWord !== 'skipped'
   ).length;
 
   const lines = [];

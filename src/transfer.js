@@ -24,7 +24,7 @@ import {
   extractTarFromBuffer,
   localRun,
   sshRun,
-  tarDirToBuffer,
+  tarDirToBuffer
 } from './staging.js';
 import {hostHasZstd} from './capabilities.js';
 
@@ -73,8 +73,7 @@ async function shellFor(address, hostName) {
 // After a sudo-wrapped command, check stderr for wrong-password indicators
 // and throw a clear error instead of the raw sudo output.
 function checkSudoError(r, sudoPassword) {
-  if (sudoPassword && r.code !== 0 &&
-      /sorry, try again|authentication failed/i.test(r.stderr)) {
+  if (sudoPassword && r.code !== 0 && /sorry, try again|authentication failed/i.test(r.stderr)) {
     throw new Error('wrong password');
   }
 }
@@ -89,10 +88,7 @@ async function putOne(shell, localPath, remotePath, isDir, sudoPassword) {
   if (isDir) {
     const tarBuf = await tarDirToBuffer(localPath, compress);
     const extract = compress ? `zstd -d | tar xf - -C ${qRemote}` : `tar xf - -C ${qRemote}`;
-    const {cmd, inputPrefix} = sudoWrap(
-      `mkdir -p ${qRemote} && ${extract}`,
-      sudoPassword
-    );
+    const {cmd, inputPrefix} = sudoWrap(`mkdir -p ${qRemote} && ${extract}`, sudoPassword);
     const input = inputPrefix ? Buffer.concat([inputPrefix, tarBuf]) : tarBuf;
     const r = await run(cmd, {input});
     checkSudoError(r, sudoPassword);
@@ -198,9 +194,7 @@ export async function cmdPut(validated, localPathTemplate, remotePathArg, sudoPa
   // Normalize the operator-side home prefix so the remote shell does the
   // home resolution per-target (see normalizeRemotePath). Local path is
   // operator-side and is left untouched.
-  const remoteTemplate = normalizeRemotePath(
-    remotePathArg || localPathTemplate
-  );
+  const remoteTemplate = normalizeRemotePath(remotePathArg || localPathTemplate);
   const hasLocalTemplate = localPathTemplate.includes('{host}');
   if (!hasLocalTemplate && !existsSync(localPathTemplate))
     die(`local path not found: ${localPathTemplate}`);
@@ -214,9 +208,7 @@ export async function cmdPut(validated, localPathTemplate, remotePathArg, sudoPa
     }
     const isDir = statSync(lp).isDirectory();
     const rp = expandTemplate(
-      remoteTemplate.endsWith('/') && !isDir
-        ? remoteTemplate + basename(lp)
-        : remoteTemplate,
+      remoteTemplate.endsWith('/') && !isDir ? remoteTemplate + basename(lp) : remoteTemplate,
       {host: hostName}
     );
     await putOne(await shellFor(address, hostName), lp, rp, isDir, sudoPassword);
@@ -249,13 +241,10 @@ export async function cmdGet(validated, remoteTemplateArg, localPathArg, sudoPas
   const remoteTemplate = normalizeRemotePath(remoteTemplateArg);
   const {targets, offlineNames, offlineReasons, parallelLimit} = validated;
   const remoteBase = basename(remoteTemplate);
-  const defaultLocal =
-    targets.length === 1 ? remoteBase : `{host}-${remoteBase}`;
+  const defaultLocal = targets.length === 1 ? remoteBase : `{host}-${remoteBase}`;
   const localTemplate = localPathArg || defaultLocal;
   if (targets.length > 1 && !localTemplate.includes('{host}')) {
-    die(
-      `multiple targets require {host} in the local path to avoid overwrites`
-    );
+    die(`multiple targets require {host} in the local path to avoid overwrites`);
   }
 
   const doGet = async (hostName, address) => {

@@ -31,15 +31,17 @@ export function visibleLength(s) {
 // sequences in single writes, so this is rare in practice.
 export function sanitizeForRect(input) {
   const text = typeof input === 'string' ? input : input.toString('utf8');
-  return text
-    // OSC: ESC ] ... BEL or ESC \
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    // DCS / SOS / PM / APC: ESC [PX^_] ... ESC \
-    .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
-    // CSI sequences whose final byte is NOT 'm' (SGR is 'm', drop the rest)
-    .replace(/\x1b\[[0-9;?<>!]*[A-Za-ln-z]/g, '')
-    // Two-char ESC sequences (ESC c reset, ESC =/> keypad, ESC 7/8 save/restore, etc.)
-    .replace(/\x1b[=>cDEHMNOZ()78]/g, '');
+  return (
+    text
+      // OSC: ESC ] ... BEL or ESC \
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      // DCS / SOS / PM / APC: ESC [PX^_] ... ESC \
+      .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
+      // CSI sequences whose final byte is NOT 'm' (SGR is 'm', drop the rest)
+      .replace(/\x1b\[[0-9;?<>!]*[A-Za-ln-z]/g, '')
+      // Two-char ESC sequences (ESC c reset, ESC =/> keypad, ESC 7/8 save/restore, etc.)
+      .replace(/\x1b[=>cDEHMNOZ()78]/g, '')
+  );
 }
 
 // Truncate to `width` visible columns, copying ANSI codes through
@@ -85,25 +87,23 @@ export function truncateToWidth(s, width) {
 // override for users who want colors elsewhere but not here.
 
 const COLOR_ENABLED =
-  process.stderr.isTTY &&
-  !('NO_COLOR' in process.env) &&
-  !('PLAYBASH_NO_COLOR' in process.env);
+  process.stderr.isTTY && !('NO_COLOR' in process.env) && !('PLAYBASH_NO_COLOR' in process.env);
 
 export const COLOR = COLOR_ENABLED
   ? {
-      reset:   '\x1b[0m',
-      bold:    '\x1b[1m',
-      dim:     '\x1b[2m',
-      green:   '\x1b[32m',
-      red:     '\x1b[31m',
-      orange:  '\x1b[38;5;208m',
+      reset: '\x1b[0m',
+      bold: '\x1b[1m',
+      dim: '\x1b[2m',
+      green: '\x1b[32m',
+      red: '\x1b[31m',
+      orange: '\x1b[38;5;208m',
       magenta: '\x1b[35m',
       // Failure marker: bold bright-white on red background. One glyph
       // wide so column 1 stays aligned with successful runs.
-      fail:    '\x1b[1;97;41m',
+      fail: '\x1b[1;97;41m'
     }
   : Object.fromEntries(
-      ['reset', 'bold', 'dim', 'green', 'red', 'orange', 'magenta', 'fail'].map(k => [k, '']),
+      ['reset', 'bold', 'dim', 'green', 'red', 'orange', 'magenta', 'fail'].map(k => [k, ''])
     );
 
 // --- Status line builder (shared between single-host and fan-out) ---
@@ -121,9 +121,7 @@ export function truncateStatus(msg) {
 }
 
 export function buildStatusLine({ok, hostName, playbook, label, status, elapsed}) {
-  const glyph = ok
-    ? `${COLOR.green}✓${COLOR.reset}`
-    : `${COLOR.fail}✗${COLOR.reset}`;
+  const glyph = ok ? `${COLOR.green}✓${COLOR.reset}` : `${COLOR.fail}✗${COLOR.reset}`;
   const host = `${COLOR.bold}${hostName}${COLOR.reset}`;
   const tail = ok
     ? `${COLOR.dim}in ${elapsed}s${COLOR.reset}`
@@ -213,7 +211,7 @@ export class HostSlot {
   constructor(name, address, rectHeight) {
     this.name = name;
     this.address = address;
-    this.state = 'pending';   // pending | running | ok | failed
+    this.state = 'pending'; // pending | running | ok | failed
     this.startedAt = 0;
     this.finishedAt = 0;
     this.lastActivityAt = 0;
@@ -222,13 +220,13 @@ export class HostSlot {
     this.committed = [];
     this.current = '';
     this.pendingCR = false;
-    this.statusWord = '';     // 'exit N', 'signal X', or offline reason
-    this.label = null;        // '(pushed)' when the host had no installed copy
-    this.isOffline = false;   // true when skipped due to preflight probe
+    this.statusWord = ''; // 'exit N', 'signal X', or offline reason
+    this.label = null; // '(pushed)' when the host had no installed copy
+    this.isOffline = false; // true when skipped due to preflight probe
     this.events = [];
     this.logPath = '';
     this.elapsedMs = 0;
-    this.tail = [];           // last few non-blank output lines (failure context)
+    this.tail = []; // last few non-blank output lines (failure context)
     this.capturedOutput = ''; // full sanitized output (for exec post-run display)
   }
 
@@ -276,7 +274,7 @@ export class HostSlot {
 // The blank row under the header carries a transient notice (Ctrl-C).
 export class StatusBoard {
   constructor(slots, {playbook, rectHeight}) {
-    this.slots = slots;                                // input order, never reordered
+    this.slots = slots; // input order, never reordered
     this.byName = new Map(slots.map(s => [s.name, s])); // name → slot
     this.playbook = playbook;
     this.rectHeight = rectHeight;
@@ -326,8 +324,8 @@ export class StatusBoard {
     // for more than 500ms.
     if (this.focusName !== name && !this.focusPinned()) {
       const focus = this.byName.get(this.focusName);
-      const focusIdle = !focus || focus.state !== 'running' ||
-        (Date.now() - focus.lastActivityAt) > 500;
+      const focusIdle =
+        !focus || focus.state !== 'running' || Date.now() - focus.lastActivityAt > 500;
       if (focusIdle) this.setFocus(name);
     }
     if (this.active) this.draw();
@@ -343,8 +341,7 @@ export class StatusBoard {
   // The host on screen at time `t`: a Ctrl-C targets the host shown a
   // moment before the press, since focus can move just before it lands.
   focusAt(t) {
-    let name =
-      this.focusHistory.length > 0 ? this.focusHistory[0].name : this.focusName;
+    let name = this.focusHistory.length > 0 ? this.focusHistory[0].name : this.focusName;
     for (const entry of this.focusHistory) {
       if (entry.at > t) break;
       name = entry.name;
@@ -353,10 +350,7 @@ export class StatusBoard {
   }
 
   focusPinned() {
-    return (
-      Date.now() < this.pinUntil &&
-      this.byName.get(this.focusName)?.state === 'running'
-    );
+    return Date.now() < this.pinUntil && this.byName.get(this.focusName)?.state === 'running';
   }
 
   pinFocus(name, ms) {
@@ -464,7 +458,12 @@ export class StatusBoard {
     // Separator + focused rectangle (1 + rectHeight rows). The focused
     // slot's ring buffer fills the area; non-focused or no-focus shows blanks.
     if (this.rectHeight > 0) {
-      out += '\r\x1b[2K' + COLOR.dim + '─'.repeat(Math.min(process.stdout.columns || 80, 40)) + COLOR.reset + '\n';
+      out +=
+        '\r\x1b[2K' +
+        COLOR.dim +
+        '─'.repeat(Math.min(process.stdout.columns || 80, 40)) +
+        COLOR.reset +
+        '\n';
       const focus = this.focusName ? this.byName.get(this.focusName) : null;
       const width = (process.stdout.columns || 80) - 2; // 2-space indent
       for (let i = 0; i < this.rectHeight; i++) {

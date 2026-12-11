@@ -65,8 +65,7 @@ export function loadInventory() {
   }
   for (const [group, members] of groups) {
     for (const member of members) {
-      if (typeof member !== 'string')
-        die(`group "${group}" has a member that is not a string`);
+      if (typeof member !== 'string') die(`group "${group}" has a member that is not a string`);
       const name = member.startsWith('-') ? member.slice(1) : member;
       checkName(name, `group "${group}" member "${member}"`);
       if (name === member && !groups.has(name) && !hosts.has(name)) {
@@ -80,16 +79,12 @@ export function loadInventory() {
     if (expanded.has(group)) return expanded.get(group);
     const at = visiting.indexOf(group);
     if (at >= 0)
-      die(
-        `inventory groups form a cycle: ${[...visiting.slice(at), group].join(' → ')}`
-      );
+      die(`inventory groups form a cycle: ${[...visiting.slice(at), group].join(' → ')}`);
     visiting.push(group);
     const names = combine(groups.get(group), name => {
       if (groups.has(name)) return expand(name);
       if (hosts.has(name)) return [name];
-      die(
-        `group "${group}" removes "${name}", which is neither a host nor a group`
-      );
+      die(`group "${group}" removes "${name}", which is neither a host nor a group`);
     });
     visiting.pop();
     expanded.set(group, names);
@@ -108,12 +103,7 @@ export function loadInventory() {
 
 // Commas split a target list, a leading `-` removes, and `@self` is a command-line word.
 function checkName(name, where) {
-  if (
-    !name ||
-    name.includes(',') ||
-    name.startsWith('-') ||
-    name.startsWith('@')
-  ) {
+  if (!name || name.includes(',') || name.startsWith('-') || name.startsWith('@')) {
     die(
       `${where}: a name must be non-empty, hold no comma, and start with neither "-" nor "@"` +
         ' (@self works on the command line only)'
@@ -146,8 +136,7 @@ export function resolveTargets(arg, inventory) {
     .map(t => t.trim())
     .filter(Boolean);
   if (tokens.length === 0) die('empty target list (pass a host or group name)');
-  if (tokens.includes('-'))
-    die('a "-" in a target list must be followed by a host or group name');
+  if (tokens.includes('-')) die('a "-" in a target list must be followed by a host or group name');
   const selfName = hostname();
   const selfNamed = tokens.includes('@self');
   const names = combine(tokens, name => {
@@ -170,9 +159,7 @@ export function resolveTargets(arg, inventory) {
 // Split a target list into the targets to run and the names skipped as this machine: a
 // target that resolves to a local interface runs only as the `@self` entry.
 export async function filterSelf(targets) {
-  const flags = await Promise.all(
-    targets.map(t => !t.isSelf && isSelfAddress(t.address))
-  );
+  const flags = await Promise.all(targets.map(t => !t.isSelf && isSelfAddress(t.address)));
   const kept = [];
   const skipped = [];
   for (let i = 0; i < targets.length; ++i) {

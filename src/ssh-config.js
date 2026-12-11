@@ -18,7 +18,7 @@ import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 
-const SSH_DIR    = join(homedir(), '.ssh');
+const SSH_DIR = join(homedir(), '.ssh');
 const SSH_CONFIG = join(SSH_DIR, 'config');
 
 // Expand an Include directive's argument into concrete file paths.
@@ -34,9 +34,15 @@ function expandInclude(pattern) {
       return readdirSync(dir)
         .map(f => join(dir, f))
         .filter(p => {
-          try { return statSync(p).isFile(); } catch { return false; }
+          try {
+            return statSync(p).isFile();
+          } catch {
+            return false;
+          }
         });
-    } catch { return []; }
+    } catch {
+      return [];
+    }
   }
   return existsSync(absPattern) ? [absPattern] : [];
 }
@@ -51,7 +57,11 @@ export function parseHostNames() {
     if (visited.has(path)) return;
     visited.add(path);
     let text;
-    try { text = readFileSync(path, 'utf8'); } catch { return; }
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch {
+      return;
+    }
     for (const rawLine of text.split('\n')) {
       const t = rawLine.trim();
       if (!t || t.startsWith('#')) continue;
