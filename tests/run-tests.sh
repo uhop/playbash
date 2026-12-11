@@ -499,5 +499,12 @@ out=$(playbash doctor || true)
 check 'doctor finds the helper beside the package' matches "$out" "✓ playbash\.sh +$libs/playbash\.sh\$"
 check 'and the wrapper' matches "$out" "✓ PTY wrapper +$libs/playbash-wrap\.py\$"
 
+# /bin/bash is Apple's 3.2 on a Mac, whatever bash comes first on PATH there.
+system_bash_section() {
+  PLAYBASH_LIBS="$libs" /bin/bash -c 'set -euo pipefail; source "$PLAYBASH_LIBS/playbash.sh"
+    playbash_section one true; playbash_section_report' >/dev/null 2>&1
+}
+check 'the helper runs a section under /bin/bash, 3.2 on a Mac' system_bash_section
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 ((fail == 0))

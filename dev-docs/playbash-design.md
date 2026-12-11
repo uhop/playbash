@@ -553,7 +553,8 @@ Optional fields:
 Two helpers write to the sidecar, depending on which library a script sources:
 
 **`playbash.sh`** (`remote/playbash.sh`, staged on every run) — original API for purpose-built
-playbooks:
+playbooks. It runs under bash 3.2, the bash a Mac ships as `/bin/bash`, which `tests/run-tests.sh`
+checks through `/bin/bash`; until 4.0.0 a `declare -g` (bash 4.2) stopped it there:
 
 ```bash
 playbash_info  "installed 12 packages"

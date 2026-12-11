@@ -171,7 +171,7 @@ playbash_step() {
 # `||` in the call below is the safe pattern: the subshell's failure
 # status is consumed by the OR-list, so the orchestrator's `set -e`
 # doesn't trigger.
-declare -ga _PLAYBASH_FAILED_SECTIONS=()
+_PLAYBASH_FAILED_SECTIONS=()
 
 playbash_section() {
   local name=$1; shift
