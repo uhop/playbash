@@ -114,7 +114,7 @@ source "$PLAYBASH_LIBS/playbash-pkg.sh"
 - `playbash_pkg_reboot_check`: report a pending reboot, from `/var/run/reboot-required` or from `needs-restarting -r` exiting 1.
 - `playbash_pkg_present MANAGER`: whether a manager is installed here.
 
-`-y` answers the manager's prompts. Each step prints its command line before running it. A step that needs root runs through `doas` when `/etc/doas.conf` exists, else `sudo`, and directly as root. With `-y`, the root command lines are exactly `apt update`, `apt upgrade -y`, `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`, `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and `snap refresh`, so passwordless sudo or doas rules can name them one by one. `brew`, `mas`, `flatpak`, and `softwareupdate` run as the user.
+`-y` answers the manager's prompts. Each step prints its command line before running it. A step that needs root runs through `doas` when `/etc/doas.conf` exists, else `sudo`, and directly as root. With `-y`, the root command lines are exactly `apt update`, `apt upgrade -y`, `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`, `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and `snap refresh`, so passwordless sudo or doas rules can name them one by one. `brew`, `mas`, `flatpak`, and `softwareupdate` run as the user. Some macOS updates, usually macOS itself, make `softwareupdate` ask for a password, and that host stops with `needs sudo`.
 
 ## Bundled examples
 

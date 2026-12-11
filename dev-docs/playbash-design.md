@@ -599,8 +599,11 @@ passwordless rules can name them exactly; with `-y` they are `apt update`, `apt 
 `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`,
 `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and
 `snap refresh`, the ones the dotfiles' sudoers and doas rules already allow among them. `brew`,
-`mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. `tests/run-tests.sh`
-holds the command lines to these with stub managers and a stub `sudo`.
+`mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. Some macOS updates,
+usually macOS itself, make `softwareupdate` ask for a password, so that host stops with
+`needs sudo`; on the fleet that status is how a waiting macOS update shows, and it is installed at
+the Mac (Eugene, 2026-12-11). `tests/run-tests.sh` holds the command lines to these with stub
+managers and a stub `sudo`.
 
 The fleet's `upd`, `cln`, and `dcm`, which run outside playbash too, source the helper and the steps
 through `playbash --libs`, which prints the installed package's `remote/` folder (ruled 2026-12-11),
