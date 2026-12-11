@@ -574,6 +574,41 @@ playbash_local                            # this host's additions, if it has any
 playbash_section_report                   # last line: a summary, and exit 1 if a section failed
 ```
 
+### Package-manager steps
+
+`remote/playbash-pkg.sh`, staged beside `playbash.sh` on every run and sourced after it, holds the
+generic package-manager steps of the dotfiles' `upd` and `cln` as functions (ruled 2026-12-11, the
+design's question 7), so the bundled examples and the fleet's own scripts share one copy:
+
+- `playbash_pkg_managers upgrade|clean` prints the managers installed here that have that step, in
+  run order: `apt`, `dnf`, `zypper`, `pacman`, `apk`, `softwareupdate`, `brew`, `mas`, `flatpak`,
+  `snap` for upgrades, and `apt`, `dnf`, `brew`, `flatpak` for cleaning. Detection is `command -v`
+  at run time, and `softwareupdate` counts on macOS only.
+- `playbash_pkg_upgrade MANAGER [-y]` and `playbash_pkg_clean MANAGER [-y]` run one manager's step;
+  `-y` answers its prompts. Each prints the command line before running it.
+- `playbash_pkg_reboot_check` reports a pending reboot as a `reboot` action: Debian's
+  `/var/run/reboot-required` (with `.pkgs` as the reason), or Fedora's `needs-restarting -r` when
+  its exit status is 1, and `softwareupdate` reports its own restart from its output.
+
+A step that needs root runs through `doas` where doas is set up (`/etc/doas.conf`), else `sudo`, the
+dotfiles' rule for their `sudo` alias, and directly as root. The command lines are fixed, so
+passwordless rules can name them exactly; with `-y` they are `apt update`, `apt upgrade -y`,
+`apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`,
+`zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and
+`snap refresh`, the ones the dotfiles' sudoers and doas rules already allow among them. `brew`,
+`mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. `tests/run-tests.sh`
+holds the command lines to these with stub managers and a stub `sudo`.
+
+What stays in the dotfiles' `upd` and `cln`: their flags, the docker-ce restart and the AppArmor
+cleanup after an apt upgrade, and the fleet's own steps (tmux plugins, bun, pet, Docker pruning,
+Node versions).
+
+The `weekly` example reports firmware updates (`fwupdmgr get-updates`, which exits 2 when there are
+none) and applies none, since a firmware update can ask to restart the machine. It runs no
+`fwupdmgr refresh` and reads the metadata fwupd keeps: Ubuntu's `fwupd-refresh.timer` refreshes it
+hourly (checked on one Ubuntu 26.04 host); a distribution without that timer reports from older
+metadata.
+
 ### Host-local additions
 
 A host can add steps to a fleet playbook without the repository naming it. `playbash_local [NAME]`
@@ -717,10 +752,14 @@ src/
   completion.bash           # bash completion script (read by --bash-completion)
 remote/
   playbash.sh               # helper API a playbook sources on its host
+  playbash-pkg.sh           # package-manager steps: upgrade, clean, reboot check
   playbash-wrap.py          # Python PTY wrapper a run starts on its host
 examples/
+  clean                     # every manager's clean step, each in its own section
+  daily                     # every manager's upgrade, then the reboot check
   hello                     # sample playbook; a name falls back to the examples
   sample                    # sample playbook
+  weekly                    # daily's upgrades, then a report of firmware updates
 tests/
   run-tests.sh              # the suite (`npm test`)
 ```

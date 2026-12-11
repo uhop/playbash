@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# daily — upgrade what every package manager on this host installed, each in
+# a section of its own, then report a reboot the upgrades wait for. A starting
+# point: copy it to ~/.local/bin/playbash-daily and edit it there.
+
+set -euCo pipefail
+
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
+source "$PLAYBASH_LIBS/playbash-pkg.sh"
+
+for manager in $(playbash_pkg_managers upgrade); do
+  playbash_section "$manager" playbash_pkg_upgrade "$manager" -y
+done
+
+# This host's own steps: ~/.config/playbash/local/daily.sh, when it has one.
+playbash_local
+
+playbash_pkg_reboot_check
+playbash_section_report

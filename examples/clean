@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# clean — remove what every package manager on this host no longer needs:
+# unused dependencies and cached downloads, each manager in a section of its
+# own. A starting point: copy it to ~/.local/bin/playbash-clean and edit it
+# there.
+
+set -euCo pipefail
+
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
+source "$PLAYBASH_LIBS/playbash-pkg.sh"
+
+for manager in $(playbash_pkg_managers clean); do
+  playbash_section "$manager" playbash_pkg_clean "$manager" -y
+done
+
+# This host's own steps: ~/.config/playbash/local/clean.sh, when it has one.
+playbash_local
+
+playbash_section_report

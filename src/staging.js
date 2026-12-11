@@ -22,7 +22,7 @@ import {basename as pathBasename, join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
-import {HELPER_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
+import {HELPER_LIB, PKG_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
@@ -35,7 +35,13 @@ const CACHE_DIR = join(homedir(), '.cache', 'playbash', 'staging');
 // extract). Restrict to a safe character set, and reserve names that would
 // collide with the staged libraries at the staging root.
 const SAFE_DIR_NAME_RE = /^[a-zA-Z0-9._-]+$/;
-const RESERVED_DIR_NAMES = new Set(['playbash-wrap.py', 'playbash.sh']);
+// The package's files every run stages at the staging root, side by side.
+const LIB_FILES = [
+  {name: 'playbash-wrap.py', path: PTY_WRAPPER, executable: true},
+  {name: 'playbash.sh', path: HELPER_LIB, executable: false},
+  {name: 'playbash-pkg.sh', path: PKG_LIB, executable: false}
+];
+const RESERVED_DIR_NAMES = new Set(LIB_FILES.map(f => f.name));
 
 // --- ssh helpers ---
 
@@ -202,20 +208,13 @@ async function uploadStagedFiles(address, hostName, files) {
   }
 }
 
-// Build the wrapper + helper file descriptors for upload. Both live at the
-// staging root and are shared across every staged playbook on the host.
+// The file descriptors for LIB_FILES' upload, shared across every staged
+// playbook on the host.
 function libFileDescriptors() {
-  const wrapperContent = readFileSync(PTY_WRAPPER);
-  const helperContent = readFileSync(HELPER_LIB);
-  return [
-    {
-      name: 'playbash-wrap.py',
-      content: wrapperContent,
-      sha: fileSha(wrapperContent),
-      executable: true
-    },
-    {name: 'playbash.sh', content: helperContent, sha: fileSha(helperContent), executable: false}
-  ];
+  return LIB_FILES.map(({name, path, executable}) => {
+    const content = readFileSync(path);
+    return {name, content, sha: fileSha(content), executable};
+  });
 }
 
 // Ensure the staging dir on the remote has up-to-date copies of the wrapper,

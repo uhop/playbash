@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# weekly — the daily upgrades, then a report of firmware updates where fwupd
+# is installed. It reports them and applies none, since a firmware update can
+# ask to restart the machine. A starting point: copy it to
+# ~/.local/bin/playbash-weekly and edit it there.
+
+set -euCo pipefail
+
+source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
+source "$PLAYBASH_LIBS/playbash-pkg.sh"
+
+for manager in $(playbash_pkg_managers upgrade); do
+  playbash_section "$manager" playbash_pkg_upgrade "$manager" -y
+done
+
+# fwupdmgr get-updates exits 0 when updates are available and 2 when none are.
+firmware() {
+  local rc=0
+  fwupdmgr get-updates --no-unreported-check </dev/null || rc=$?
+  case $rc in
+    0) playbash_action firmware "firmware updates are available: fwupdmgr update applies them" ;;
+    2) ;;
+    *) return "$rc" ;;
+  esac
+}
+if command -v fwupdmgr >/dev/null 2>&1; then
+  playbash_section firmware firmware
+fi
+
+# This host's own steps: ~/.config/playbash/local/weekly.sh, when it has one.
+playbash_local
+
+playbash_pkg_reboot_check
+playbash_section_report

@@ -281,6 +281,7 @@ check 'a host with the playbook runs its own copy' matches "$out" 'greet: the ho
 check 'with the staged helper, never the old one' bash -c '! grep -q "the old helper ran" <<<"$1"' _ "$out"
 check 'the helper is staged' same_as_package inst playbash.sh
 check 'and the wrapper' same_as_package inst playbash-wrap.py
+check 'and the package-manager steps' same_as_package inst playbash-pkg.sh
 check 'the playbook is not pushed' bash -c '! [[ -e $1 ]]' _ "$HOSTS_DIR/inst/.cache/playbash-staging/playbash-greet"
 check 'and the run is not marked' not_said '(pushed)'
 { printf '%s\n' '# changed on the host' >>"$HOSTS_DIR/inst/.cache/playbash-staging/playbash.sh"; } 2>/dev/null || true
@@ -315,6 +316,7 @@ check 'where it is back' staged bare2 playbash-wrap.py
 out=$(unset PLAYBASH_LIBS && on_hosts run @self greet || true)
 check '@self stages the helper here too' matches "$out" "greet: this machine on $self_name"
 check 'the same as a host'"'"'s' cmp -s "$libs/playbash.sh" "$HOME/.cache/playbash-staging/playbash.sh"
+check 'with the package-manager steps' cmp -s "$libs/playbash-pkg.sh" "$HOME/.cache/playbash-staging/playbash-pkg.sh"
 out=$(unset PLAYBASH_LIBS PLAYBASH_HOST && "$HOME/.local/bin/playbash-greet" 2>&1 || true)
 check 'so a hand run here finds it' matches "$out" '^greet: this machine on $'
 check 'no staging left a temporary file' bash -c \
@@ -340,7 +342,7 @@ check 'beside this machine'"'"'s own' has_line "$out" 'greet'
 check 'completion offers both' bash -c \
   'for n in greet hello sample; do grep -qxF -- "$n" <<<"$1" || exit 1; done' _ "$(playbash __complete-playbooks)"
 out=$(playbash doctor || true)
-check 'doctor names the bundled ones' matches "$out" '✓ playbooks +1 found, all executable; bundled: hello, sample$'
+check 'doctor names the bundled ones' matches "$out" '✓ playbooks +1 found, all executable; bundled: clean, daily, hello, sample, weekly$'
 mine "$HOME/.local/bin" "this machine's"
 out=$(on_hosts run fresh hello || true)
 check 'this machine'"'"'s copy wins over the bundled one' matches "$out" "hello: this machine's"
@@ -354,7 +356,7 @@ check 'and so is .., which names a folder of the package' fails playbash run @se
 check 'with the same message' said 'playbook ".." not found'
 mv "$HOME/.local/bin/playbash-greet" "$work/greet.away"
 out=$(playbash doctor || true)
-check 'with no playbooks of its own, doctor is fine' matches "$out" '✓ playbooks +none of your own; bundled: hello, sample$'
+check 'with no playbooks of its own, doctor is fine' matches "$out" '✓ playbooks +none of your own; bundled: clean, daily, hello, sample, weekly$'
 mv "$work/greet.away" "$HOME/.local/bin/playbash-greet"
 
 printf '=== a host whose login shell is zsh ===\n'
@@ -523,6 +525,78 @@ wait "$runner_pid" || rc=$?
 check 'without a terminal one press cancels the run' test "$rc" = 130
 check 'and says so' said 'SIGINT received, terminating 1 local child(ren)'
 check 'no later section ran' test "$(steps)" = one
+
+printf '=== package-manager steps ===\n'
+# Stub managers and a stub sudo log each command line; PATH holds them and the
+# basic tools only, so what the test machine has installed decides nothing.
+pkgbin="$work/pkgbin"
+pkglog="$work/pkg.log"
+mkdir -p "$pkgbin"
+for t in bash sh env id uname head grep mktemp tee rm date cat sed tr dirname basename; do
+  ln -s "$(command -v "$t")" "$pkgbin/$t"
+done
+stub() { printf '%s\n' '#!/bin/sh' "echo \"$1 \$*\" >>\"$pkglog\"" "${2:-exit 0}" >|"$pkgbin/$1" && chmod +x "$pkgbin/$1"; }
+for t in apt apt-get brew flatpak; do stub "$t"; done
+printf '%s\n' '#!/bin/sh' "echo \"sudo \$*\" >>\"$pkglog\"" 'exec "$@"' >|"$pkgbin/sudo"
+chmod +x "$pkgbin/sudo"
+pkg() {
+  command rm -f "$pkglog" "$work/pkg.jsonl"
+  PATH="$pkgbin" PLAYBASH_LIBS="$libs" PLAYBASH_REPORT="$work/pkg.jsonl" bash -c \
+    'source "$PLAYBASH_LIBS/playbash.sh"; source "$PLAYBASH_LIBS/playbash-pkg.sh"; '"$1" 2>|"$work/stderr"
+}
+logged() { command paste -sd '|' "$pkglog" 2>/dev/null; }
+check 'the managers here, in run order' test "$(pkg 'playbash_pkg_managers upgrade' | command paste -sd ' ' -)" = 'apt brew flatpak'
+check 'and the ones with a clean step' test "$(pkg 'playbash_pkg_managers clean' | command paste -sd ' ' -)" = 'apt brew flatpak'
+if [[ $(id -u) -ne 0 ]]; then
+  pkg 'playbash_pkg_upgrade apt -y' >/dev/null
+  check 'apt runs the command lines the passwordless rules name' \
+    test "$(logged)" = 'sudo apt update|apt update|sudo apt upgrade -y|apt upgrade -y'
+  pkg 'playbash_pkg_clean apt -y' >/dev/null
+  check 'and cleans with them' \
+    test "$(logged)" = 'sudo apt autoremove -y|apt autoremove -y|sudo apt autoclean -y|apt autoclean -y'
+  out=$(pkg 'playbash_pkg_upgrade apt')
+  check 'without -y nothing answers its prompts' test "$(logged)" = 'sudo apt update|apt update|sudo apt upgrade|apt upgrade'
+  check 'and each command line is shown before it runs' has_line "$out" '+ sudo apt upgrade'
+fi
+pkg 'playbash_pkg_upgrade brew -y' >/dev/null
+check 'brew runs as the user' test "$(logged)" = 'brew update|brew upgrade -y'
+pkg 'playbash_pkg_clean brew -y' >/dev/null
+check 'and cleans as the user' test "$(logged)" = 'brew autoremove|brew cleanup --prune=all --scrub'
+stub apt '[ "$1" = update ] && exit 100; exit 0'
+check 'a failed refresh fails the step' fails pkg 'playbash_pkg_upgrade apt -y'
+check 'before the upgrade runs' bash -c '! grep -q "apt upgrade" "$1"' _ "$pkglog"
+stub apt
+check 'a manager with no such step is refused' fails pkg 'playbash_pkg_clean snap -y'
+check 'by name' said 'snap has no clean step'
+check 'and so is a second argument other than -y' fails pkg 'playbash_pkg_upgrade apt --force'
+if [[ -e /var/run/reboot-required ]]; then
+  printf '  skip this machine waits for a reboot itself\n'
+else
+  stub needs-restarting 'exit 1'
+  pkg 'playbash_pkg_reboot_check'
+  check 'needs-restarting -r exiting 1 is a reboot' grep -qF '"msg":"needs-restarting reports a reboot is required"' "$work/pkg.jsonl"
+  stub needs-restarting
+  pkg 'playbash_pkg_reboot_check'
+  check 'exiting 0 is none' bash -c '! [[ -s $1 ]]' _ "$work/pkg.jsonl"
+  command rm -f "$pkgbin/needs-restarting"
+fi
+example() {
+  command rm -f "$pkglog" "$work/pkg.jsonl"
+  PATH="$pkgbin" PLAYBASH_LIBS="$libs" PLAYBASH_REPORT="$work/pkg.jsonl" "$source_dir/examples/$1" >/dev/null 2>&1
+}
+check 'the daily example upgrades with every manager here' example daily
+check 'brew among them' grep -qxF 'brew upgrade -y' "$pkglog"
+stub apt '[ "$1" = update ] && exit 100; exit 0'
+check 'a manager that fails fails the run' fails example daily
+check 'in its own section only' grep -qF '"msg":"section failures: apt"' "$work/pkg.jsonl"
+check 'and the rest still run' grep -qxF 'flatpak update -y' "$pkglog"
+stub apt
+stub fwupdmgr
+check 'the weekly example adds firmware' example weekly
+check 'and reports the updates fwupd lists, applying none' bash -c \
+  'grep -qF "firmware updates are available" "$1" && ! grep -q "fwupdmgr update" "$2"' _ "$work/pkg.jsonl" "$pkglog"
+check 'the clean example cleans with every manager here' example clean
+check 'flatpak among them' grep -qxF 'flatpak uninstall --unused -y' "$pkglog"
 
 printf '=== the package ===\n'
 check '--version prints the version package.json carries' \

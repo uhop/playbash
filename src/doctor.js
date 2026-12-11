@@ -38,6 +38,7 @@ import {COLOR} from './render.js';
 import {INVENTORY_PATH, isSelfAddress, loadInventory} from './inventory.js';
 import {
   HELPER_LIB,
+  PKG_LIB,
   LOCAL_DIR,
   LOCAL_DIR_REMOTE,
   LOG_DIR,
@@ -328,13 +329,16 @@ async function checkEnv() {
     );
   }
 
-  // playbash.sh helper library
-  if (existsSync(HELPER_LIB)) {
-    checks.push(result('playbash.sh', 'ok', HELPER_LIB));
-  } else {
-    checks.push(
-      result('playbash.sh', 'fail', `${HELPER_LIB} missing`, 'reinstall playbash, which ships it')
-    );
+  // The helper libraries a run stages
+  for (const [name, path] of [
+    ['playbash.sh', HELPER_LIB],
+    ['playbash-pkg.sh', PKG_LIB]
+  ]) {
+    if (existsSync(path)) {
+      checks.push(result(name, 'ok', path));
+    } else {
+      checks.push(result(name, 'fail', `${path} missing`, 'reinstall playbash, which ships it'));
+    }
   }
 
   // Host-local additions; one that does not parse is skipped by its playbook
