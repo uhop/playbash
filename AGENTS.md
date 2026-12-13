@@ -14,7 +14,7 @@ macOS, as the operator machine and as targets; Windows is out of scope.
 - **ESM-only.** Imports carry `.js` extensions: `import {die} from './errors.js'`.
 - **No dependencies.** `dependencies` stays empty; Node's standard library, `ssh`, `tar`, and
   `python3` on the targets are the whole runtime. `engines.node` is `>=22.15.0` because
-  `src/staging.js` and `src/capabilities.js` import `node:zlib`'s zstd functions by name.
+  `src/staging.js` imports `node:zlib`'s zstd functions by name.
 - **Plain JavaScript, shipped as written.** The package is a command with no importable API, so it
   has no build step, TypeScript, or `.d.ts` files.
 - **The remote side runs under bash 3.2.** `remote/playbash.sh`, `remote/playbash-pkg.sh`, and
