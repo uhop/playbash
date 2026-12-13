@@ -705,8 +705,15 @@ host web1.example.com: ok (12.3s)
   ⚠ /var: disk usage above 80%
 ```
 
-Across multiple hosts, the same aggregation runs at the cross-host level: "2 hosts need reboot:
-web1, db1".
+Across multiple hosts, what two or more share becomes one line: an action by its kind and target,
+whatever its reason (`⏵ reboot · 2 hosts: web1, db1`), and a warning by its target and text
+(`⚠ ntp · clock is off · 2 hosts: web1, db1`). Until 4.0.0 a warning was grouped by its target alone
+and printed with no text, so two different ones could end as `⚠ 2 hosts: web1, db1`.
+
+An event is a host's text, so `parseSidecar` drops its escapes and control characters, and refuses a
+line that isn't an event: an unknown level, or no message. The helper escapes every control
+character in its JSON, so a message taken from a tool's colored output arrives; until 4.0.0 such a
+line wasn't valid JSON, and the event was lost.
 
 ## Live output rendering
 

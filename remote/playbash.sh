@@ -71,7 +71,7 @@ else
   _playbash_c_action=
 fi
 
-# JSON-escape a string. Handles backslash, quote, and the common control chars.
+# JSON-escape a string.
 _playbash_json_escape() {
   local s=$1
   s=${s//\\/\\\\}
@@ -81,6 +81,16 @@ _playbash_json_escape() {
   s=${s//$'\n'/\\n}
   s=${s//$'\r'/\\r}
   s=${s//$'\t'/\\t}
+  # any other control character, such as the ESC of a color in a tool's output
+  if [[ $s == *[[:cntrl:]]* ]]; then
+    local out= c i
+    for ((i = 0; i < ${#s}; ++i)); do
+      c=${s:i:1}
+      [[ $c == [[:cntrl:]] ]] && printf -v c '\\u%04x' "'$c"
+      out+=$c
+    done
+    s=$out
+  fi
   printf '%s' "$s"
 }
 

@@ -721,6 +721,36 @@ check 'a reader that leaves ends the run' test "$(wc -l <"$HOSTS_DIR/inst/ticks"
 check 'and says so, with no crash' bash -c 'grep -q "SIGPIPE" "$1" && ! grep -q "node:" "$1"' _ "$work/stderr"
 command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,mute,bit,news,chatty}
 
+printf '=== events keep their text ===\n'
+book tinted 'source "$PLAYBASH_LIBS/playbash.sh"
+playbash_warn "$(printf "disk \033[31mfull\033[0m, \a\001\177 100%% \\\\ \"quoted\"")" --target /var
+playbash_error "backup failed" --target /srv/data'
+out=$(on_hosts run inst tinted || true)
+check 'a warning with a color in it arrives, without the color' has_line "$out" '  ⚠ /var · disk full,  100% \ "quoted"'
+check 'an error names what it is about' has_line "$out" '  ✖ /srv/data · backup failed'
+check 'and nothing is called malformed' test ! -s "$work/stderr"
+on_hosts run inst tinted --report >/dev/null || true
+check 'nor is the report without it' showed 'error [/srv/data] - backup failed'
+book differ 'source "$PLAYBASH_LIBS/playbash.sh"
+case $PLAYBASH_HOST in inst) playbash_warn "disk 91% full" ;; *) playbash_warn "certificate expires" ;; esac
+playbash_warn "clock is off" --target ntp
+playbash_reboot "kernel $PLAYBASH_HOST updated"'
+out=$(on_hosts run pair differ || true)
+check 'the same warning on two hosts is one line, with its text' has_line "$out" '⚠ ntp · clock is off · 2 hosts: inst, bare'
+check 'different ones are not' test "$(grep -c '· 2 hosts' <<<"$out")" = 2
+check 'one kind of action is, whatever its reason' has_line "$out" '⏵ reboot · 2 hosts: inst, bare'
+on_hosts run pair differ --report >/dev/null || true
+check 'the report says it too' showed 'ntp - clock is off - 2 hosts: inst, bare'
+book odd 'printf "%s\n" "{\"level\":\"constructor\",\"msg\":\"x\"}" null 7 "{\"level\":\"warn\",\"msg\":\"a\\u001b]0;owned\\u0007b\"}" "{\"level\":\"warn\"}" "not \033json" >>"$PLAYBASH_REPORT"'
+out=$(on_hosts run inst odd || true)
+check 'an event from a host cannot drive the terminal' has_line "$out" '  ⚠ ab'
+check 'or stop the summary' matches "$(sed -n 1p <<<"$out")" '^✓ inst odd in'
+check 'and what is no event is named as such' test "$(grep -c 'ignoring malformed' "$work/stderr")" = 5
+check 'without its escapes' bash -c '! grep -q "$(printf "\033")" "$1"' _ "$work/stderr"
+check 'under bash 3.2 too, where a Mac has it' bash -c \
+  'env -u PLAYBASH_REPORT true; r=$1/r32; PLAYBASH_LIBS=$2 PLAYBASH_REPORT=$r /bin/bash -c "source \"\$PLAYBASH_LIBS/playbash.sh\"; playbash_warn \"\$(printf \"a\\033[1mb\\tc\")\"" && grep -qF "a\\u001b[1mb\\tc" "$r"' _ "$work" "$libs"
+command rm -f "$HOME"/.local/bin/playbash-{tinted,differ,odd}
+
 printf '=== package-manager steps ===\n'
 # Stub managers and a stub sudo log each command line; PATH holds them and the
 # basic tools only, so what the test machine has installed decides nothing.

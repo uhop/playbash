@@ -1,113 +1,98 @@
-// src/sidecar.js — sidecar JSON-lines parsing, per-host summary
-// rendering, and cross-host event aggregation.
-//
-import {COLOR, show} from './output.js';
+// src/sidecar.js — the events playbooks report: parsing their JSON lines, the
+// summary of each host, the lines several hosts share, and --report's text.
+
+import {COLOR, plainText, show} from './output.js';
+
+const LEVELS = new Set(['action', 'warn', 'error', 'info']);
+
+// A host's event, its text made safe for a terminal, or null for anything else.
+function eventOf(value) {
+  if (!LEVELS.has(value?.level) || typeof value.msg !== 'string') return null;
+  const event = {level: value.level};
+  for (const key of ['msg', 'kind', 'target', 'step']) {
+    if (typeof value[key] === 'string') event[key] = safe(value[key]);
+  }
+  return event;
+}
+
+const safe = text => plainText(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 
 export function parseSidecar(text, hostName) {
   const events = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
+    let event = null;
     try {
-      events.push(JSON.parse(line));
-    } catch {
-      const host = hostName ? ` (${hostName})` : '';
-      process.stderr.write(`playbash: ignoring malformed sidecar line${host}: ${line}\n`);
-    }
+      event = eventOf(JSON.parse(line));
+    } catch {}
+    if (event) events.push(event);
+    else
+      process.stderr.write(
+        `playbash: ignoring malformed sidecar line (${hostName}): ${safe(line)}\n`
+      );
   }
   return events;
 }
 
-// Per-host summary printer. Group order: actions first (most actionable),
-// then warnings (FYI), then errors (recorded but non-fatal), then info
-// (verbose only). The host status glyph already captured fatal pass/fail.
-//
-// Dedupe at the renderer: when several scripts on the same host emit the
-// same (level, kind, target, msg) event (e.g. upd reports
-// `reboot "kernel updated"` and cln reports the same thing later), the
-// user wants to see one line, not several. The full record is preserved
-// in the sidecar / log file regardless.
-export function renderSummary(events, {verbose}) {
-  if (events.length === 0) return;
-  const seen = new Set();
-  const unique = [];
-  for (const ev of events) {
-    const key = `${ev.level}\x00${ev.kind || ''}\x00${ev.target || ''}\x00${ev.msg}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(ev);
-  }
-  const byLevel = {action: [], warn: [], error: [], info: []};
-  for (const ev of unique) if (byLevel[ev.level]) byLevel[ev.level].push(ev);
+const keyOf = (...parts) => parts.map(part => part ?? '').join('\t');
+const dot = () => `${COLOR.dim}·${COLOR.reset}`;
+const bracketed = target => (target ? ` ${COLOR.dim}[${target}]${COLOR.reset}` : '');
+const about = target => (target ? `${target} ${dot()} ` : '');
 
-  for (const ev of byLevel.action) {
+// One host's events, the most actionable first; info only when verbose. Two
+// scripts of one run can report the same event, which shows once.
+export function renderSummary(events, {verbose}) {
+  const unique = new Map();
+  for (const ev of events) unique.set(keyOf(ev.level, ev.kind, ev.target, ev.msg), ev);
+  const of = level => [...unique.values()].filter(ev => ev.level === level);
+
+  for (const ev of of('action')) {
     const kind = ev.kind || 'unknown';
-    const target = ev.target ? ` ${COLOR.dim}[${ev.target}]${COLOR.reset}` : '';
-    show(
-      `  ${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${ev.msg}\n`
-    );
+    show(`  ${COLOR.magenta}⏵${COLOR.reset} ${kind}${bracketed(ev.target)} ${dot()} ${ev.msg}\n`);
   }
-  for (const ev of byLevel.warn) {
-    const target = ev.target ? `${ev.target} ${COLOR.dim}·${COLOR.reset} ` : '';
-    show(`  ${COLOR.orange}⚠${COLOR.reset} ${target}${ev.msg}\n`);
+  for (const ev of of('warn')) {
+    show(`  ${COLOR.orange}⚠${COLOR.reset} ${about(ev.target)}${ev.msg}\n`);
   }
-  for (const ev of byLevel.error) {
-    show(`  ${COLOR.red}✖${COLOR.reset} ${ev.msg}\n`);
+  for (const ev of of('error')) {
+    show(`  ${COLOR.red}✖${COLOR.reset} ${about(ev.target)}${ev.msg}\n`);
   }
-  if (verbose) {
-    for (const ev of byLevel.info) {
-      const step = ev.step ? `${COLOR.dim}[${ev.step}]${COLOR.reset} ` : '';
-      show(`  ${COLOR.dim}·${COLOR.reset} ${step}${ev.msg}\n`);
-    }
+  if (!verbose) return;
+  for (const ev of of('info')) {
+    const step = ev.step ? `${COLOR.dim}[${ev.step}]${COLOR.reset} ` : '';
+    show(`  ${dot()} ${step}${about(ev.target)}${ev.msg}\n`);
   }
 }
 
-// Cross-host event aggregator. Groups warn/action events by (level,kind,target)
-// across all hosts and produces a list of {level, kind, target, msg, hosts[]}.
-// Includes only events that span 2+ hosts (single-host events are already
-// shown in the per-host block).
-//
-// Per-slot dedupe: each host contributes at most one occurrence per
-// group key, even if it emitted the same event many times (e.g. upd
-// fires `reboot "kernel updated"` and cln fires it again later → one
-// host count, not two). This is the cross-host counterpart to the
-// per-host renderSummary dedupe.
+// The events two or more hosts share: an action by its kind and target,
+// whatever its reason, and a warning by its target and text. Each host counts
+// once. Returns [{level, kind, target, msg, hosts}].
 export function aggregateEvents(slots) {
   const groups = new Map();
-  for (const slot of slots) {
-    const seenInSlot = new Set();
-    for (const ev of slot.events || []) {
+  for (const {name, events} of slots) {
+    for (const ev of events) {
       if (ev.level !== 'warn' && ev.level !== 'action') continue;
-      const key = `${ev.level}\x00${ev.kind || ''}\x00${ev.target || ''}`;
-      if (seenInSlot.has(key)) continue;
-      seenInSlot.add(key);
-      let g = groups.get(key);
-      if (!g) {
-        g = {level: ev.level, kind: ev.kind, target: ev.target, msg: ev.msg, hosts: []};
-        groups.set(key, g);
-      }
-      g.hosts.push(slot.name);
+      const key = keyOf(ev.level, ev.target, ev.level === 'action' ? ev.kind : ev.msg);
+      let group = groups.get(key);
+      if (!group) groups.set(key, (group = {...ev, hosts: new Set()}));
+      group.hosts.add(name);
     }
   }
-  return [...groups.values()].filter(g => g.hosts.length >= 2);
+  return [...groups.values()]
+    .filter(group => group.hosts.size >= 2)
+    .map(group => ({...group, hosts: [...group.hosts]}));
 }
 
 export function renderAggregated(aggregated) {
   if (aggregated.length === 0) return;
   show('\n');
-  for (const g of aggregated) {
-    const hostList = g.hosts.join(', ');
-    const count = `${g.hosts.length} hosts`;
-    if (g.level === 'action') {
-      const kind = g.kind || 'unknown';
-      const target = g.target ? ` ${COLOR.dim}[${g.target}]${COLOR.reset}` : '';
+  for (const {level, kind, target, msg, hosts} of aggregated) {
+    const where = `${hosts.length} hosts: ${COLOR.dim}${hosts.join(', ')}${COLOR.reset}`;
+    if (level === 'action') {
       show(
-        `${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
+        `${COLOR.magenta}⏵${COLOR.reset} ${kind || 'unknown'}${bracketed(target)} ${dot()} ${where}\n`
       );
     } else {
-      const target = g.target ? `${g.target} ${COLOR.dim}·${COLOR.reset} ` : '';
-      show(
-        `${COLOR.orange}⚠${COLOR.reset} ${target}${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
-      );
+      show(`${COLOR.orange}⚠${COLOR.reset} ${about(target)}${msg} ${dot()} ${where}\n`);
     }
   }
 }
@@ -220,7 +205,7 @@ export function formatPlainFanoutReport(slots, {playbook}) {
         lines.push(`${kind}${target} - ${g.hosts.length} hosts: ${hostList}`);
       } else {
         const target = g.target ? `${g.target} - ` : '';
-        lines.push(`${target}${g.hosts.length} hosts: ${hostList}`);
+        lines.push(`${target}${g.msg} - ${g.hosts.length} hosts: ${hostList}`);
       }
     }
   }
