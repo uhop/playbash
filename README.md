@@ -130,6 +130,8 @@ unattended updates.
 
 ## Release notes
 
+- 4.1.0 _Fixed `get` emptying a local file when the host doesn't have that file. Section headings,
+  and plain, complete output in a file or a pipe. Breaking: the summary moved to standard output._
 - 4.0.0 _First release as a package of its own: installs from npm, ships `daily`, `weekly`, and
   `clean` playbooks for every common package manager, and needs nothing installed on targets.
   Breaking: a stricter inventory name rule and a new default path for the helper._

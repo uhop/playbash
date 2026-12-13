@@ -144,4 +144,4 @@ Each line of `$PLAYBASH_REPORT` is a JSON object:
 - `target`: what the event is about.
 - `step`: the step label at the time.
 
-The runner reads the file after the playbook exits, shows each host's events, and groups identical events across hosts into one line.
+The runner reads the file after the playbook exits, shows each host's events, and prints what two or more hosts share as one line: an action by its kind and target, a warning by its target and text.

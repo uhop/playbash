@@ -502,7 +502,7 @@ host only when the operator sets a limit:
   `running 412s · quiet 95s` on the board, `· quiet 95s` beside the last line of a single host. The
   operator can tell a silent backup from a stalled server or a prompt the patterns don't know, and
   one Ctrl-C interrupts that section. `PLAYBASH_STDIN_WATCH_TIMEOUT=N` stops a host after N silent
-  seconds, for a run nobody watches. Until 4.0.0 every host was stopped after 90, which no user
+  seconds, for a run nobody watches. Until 4.1.0 every host was stopped after 90, which no user
   document said and which killed commands that are silent by design, such as `rsync -a`. The limit
   dates from before the single Ctrl-C, and Eugene suspects it was there for GitHub's and Ubuntu's
   servers, which stall regularly (ruled 2026-12-13).
@@ -707,12 +707,12 @@ host web1.example.com: ok (12.3s)
 
 Across multiple hosts, what two or more share becomes one line: an action by its kind and target,
 whatever its reason (`⏵ reboot · 2 hosts: web1, db1`), and a warning by its target and text
-(`⚠ ntp · clock is off · 2 hosts: web1, db1`). Until 4.0.0 a warning was grouped by its target alone
+(`⚠ ntp · clock is off · 2 hosts: web1, db1`). Until 4.1.0 a warning was grouped by its target alone
 and printed with no text, so two different ones could end as `⚠ 2 hosts: web1, db1`.
 
 An event is a host's text, so `parseSidecar` drops its escapes and control characters, and refuses a
 line that isn't an event: an unknown level, or no message. The helper escapes every control
-character in its JSON, so a message taken from a tool's colored output arrives; until 4.0.0 such a
+character in its JSON, so a message taken from a tool's colored output arrives; until 4.1.0 such a
 line wasn't valid JSON, and the event was lost.
 
 ## Live output rendering
@@ -742,7 +742,7 @@ for warnings. Orange (instead of yellow) was chosen for dark/light terminal comp
 ### Where the output goes
 
 Everything a run prints goes to stdout through `show` in `src/output.js`, and stderr holds
-playbash's own errors (Eugene, 2026-12-13; until 4.0.0 the summary went to stderr). `--report` keeps
+playbash's own errors (Eugene, 2026-12-13; until 4.1.0 the summary went to stderr). `--report` keeps
 stdout for the report, so the display moves to stderr. The rules, each from a defect the 2026-12-13
 audit found or Eugene's ruling on it:
 
