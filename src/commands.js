@@ -11,7 +11,7 @@
 import {readFileSync, readdirSync, statSync, unlinkSync, rmdirSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
 
-import {COLOR, sanitizeForRect, stripAnsi} from './output.js';
+import {COLOR, show, showLog, stripAnsi} from './output.js';
 import {die} from './errors.js';
 import {isSelfAddress, loadInventory} from './inventory.js';
 import {COMPLETION_SCRIPT, LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX} from './paths.js';
@@ -47,7 +47,7 @@ function latestLogUnder(dir) {
   return best ? {path: best, name: bestName} : null;
 }
 
-export function cmdLog(hostArg, commandArg) {
+export async function cmdLog(hostArg, commandArg) {
   let target;
 
   if (hostArg && (hostArg.includes('/') || hostArg.endsWith('.log'))) {
@@ -66,14 +66,12 @@ export function cmdLog(hostArg, commandArg) {
     target = found.path;
   }
 
-  let raw;
   try {
-    raw = readFileSync(target);
+    await showLog(target);
   } catch (err) {
     die(`cannot read ${target}: ${err.message}`);
   }
-  process.stdout.write(sanitizeForRect(raw));
-  process.stderr.write(`\nplaybash: log ${target}\n`);
+  show(`\nplaybash: log ${target}\n`);
 }
 
 // --- log --stats ---

@@ -1,7 +1,7 @@
 // src/render.js — the live views: the rectangle for one host, the status
 // board for several. They draw in place and erase themselves.
 
-import {COLOR, LastLines, show, truncateToWidth} from './output.js';
+import {COLOR, LastLines, display, show, truncateToWidth} from './output.js';
 
 // --- Rectangle (single-host live view) ---
 
@@ -9,11 +9,11 @@ export class Rectangle {
   constructor(height) {
     this.height = height;
     this.lines = new LastLines(height);
-    this.active = process.stdout.isTTY && height > 0;
+    this.active = display.isTTY && height > 0;
   }
   start() {
     if (!this.active) return;
-    process.stdout.write('\n'.repeat(this.height));
+    show('\n'.repeat(this.height));
   }
   feed(text) {
     this.lines.feed(text);
@@ -21,7 +21,7 @@ export class Rectangle {
   }
   redraw() {
     if (!this.active) return;
-    const width = process.stdout.columns || 80;
+    const width = display.columns || 80;
     let out = `\x1b[${this.height}A`;
     for (let i = 0; i < this.height - 1; i++) {
       const line = this.lines.committed[i] || '';
@@ -30,14 +30,14 @@ export class Rectangle {
     out += '\r\x1b[2K' + truncateToWidth(this.lines.current, width) + '\n';
     // The terminal echoes a Ctrl-C as ^C on the line under the rectangle.
     out += '\r\x1b[2K';
-    process.stdout.write(out);
+    show(out);
   }
   finish() {
     if (!this.active) return;
     let out = `\x1b[${this.height}A`;
     for (let i = 0; i < this.height; i++) out += '\r\x1b[2K\n';
     out += `\x1b[${this.height}A`;
-    process.stdout.write(out);
+    show(out);
     // Output after a cancel, a dying child's last lines, prints plainly.
     this.active = false;
   }
@@ -64,7 +64,7 @@ export class HostSlot {
     this.logPath = '';
     this.elapsedMs = 0;
     this.tail = []; // last few non-blank output lines (failure context)
-    this.capturedOutput = ''; // full sanitized output (for exec post-run display)
+    this.message = ''; // what a transfer says under its status line
   }
 
   feed(text) {
@@ -92,7 +92,7 @@ export class StatusBoard {
     this.byName = new Map(slots.map(s => [s.name, s])); // name → slot
     this.playbook = playbook;
     this.rectHeight = rectHeight;
-    this.active = process.stderr.isTTY;
+    this.active = display.isTTY;
     this.nameWidth = Math.max(...slots.map(s => s.name.length));
     this.headerLine = `running ${COLOR.bold}${playbook}${COLOR.reset} on ${slots.length} hosts`;
     this.focusName = null;
@@ -190,7 +190,7 @@ export class StatusBoard {
     slot.logPath = summary.logPath;
     slot.elapsedMs = summary.elapsedMs;
     slot.tail = summary.tail || [];
-    slot.capturedOutput = summary.capturedOutput || '';
+    slot.message = summary.message || '';
     // If focused host just finished, pass focus to whichever running
     // host has been most recently active.
     if (this.focusName === name) {
@@ -258,10 +258,7 @@ export class StatusBoard {
     // Blank separator, or the notice while it lasts.
     const notice =
       Date.now() < this.noticeUntil
-        ? truncateToWidth(
-            `${COLOR.magenta}${this.notice}${COLOR.reset}`,
-            process.stderr.columns || 80
-          )
+        ? truncateToWidth(`${COLOR.magenta}${this.notice}${COLOR.reset}`, display.columns || 80)
         : '';
     out += '\r\x1b[2K' + notice + '\n';
     // Slot rows.
@@ -275,11 +272,11 @@ export class StatusBoard {
       out +=
         '\r\x1b[2K' +
         COLOR.dim +
-        '─'.repeat(Math.min(process.stdout.columns || 80, 40)) +
+        '─'.repeat(Math.min(display.columns || 80, 40)) +
         COLOR.reset +
         '\n';
       const focus = this.focusName ? this.byName.get(this.focusName) : null;
-      const width = (process.stdout.columns || 80) - 2; // 2-space indent
+      const width = (display.columns || 80) - 2; // 2-space indent
       for (let i = 0; i < this.rectHeight; i++) {
         let line = '';
         if (focus) {

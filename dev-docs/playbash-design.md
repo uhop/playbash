@@ -253,7 +253,7 @@ socket directory owned by playbash.
 ## Cleanup on signal
 
 When the run is cancelled, **every child process across every host must die**. A cancel is a second
-Ctrl+C within 2 seconds, a Ctrl+C with no terminal or during `put` and `get`, or a SIGTERM or
+Ctrl+C within 2 seconds, a Ctrl+C with no live view or during `put` and `get`, or a SIGTERM or
 SIGHUP. A single Ctrl+C at a live display interrupts one host's current section instead (see
 [Interrupt one host's section](#interrupt-one-hosts-section)). A cancel has three pieces:
 
@@ -725,7 +725,27 @@ web1, db1".
 
 The summary uses minimal color: green ✓, bold-white-on-red ✗ block, magenta ⏵ for actions, orange ⚠
 for warnings. Orange (instead of yellow) was chosen for dark/light terminal compatibility.
-`NO_COLOR` and `PLAYBASH_NO_COLOR` env overrides are honored.
+`NO_COLOR` and `PLAYBASH_NO_COLOR` env overrides are honored, for a host's colors too.
+
+### Where the output goes
+
+Everything a run prints goes to stdout through `show` in `src/output.js`, and stderr holds
+playbash's own errors (Eugene, 2026-12-13; until 4.0.0 the summary went to stderr). `--report` keeps
+stdout for the report, so the display moves to stderr. The rules, each from a defect the 2026-12-13
+audit found or Eugene's ruling on it:
+
+- **Off a terminal, a host's output goes out by final lines** (`FinalLines`): CRLF is one ending,
+  and what a lone CR overwrote is gone. A redirect is for reading a run, never for an exact copy of
+  a command's output, since the host's PTY joins stdout and stderr and adds the CRs.
+- **One filter cuts the escapes** (`Cleaner`), by ECMA-48's grammar. It holds a character or an
+  escape split between two chunks, up to a bound, and lets only colors through.
+- **The runner exits after its output has left** (`finish`). `process.exit` dropped what a pipe had
+  not taken, all past 64 KiB for a slow reader.
+- **The host waits for the reader.** While the display is behind, the host's stream is paused, so
+  memory stays flat, and the silence watchdog doesn't count that time.
+- **A reader that leaves cancels the run,** as a closed terminal does.
+- **`exec` on several hosts reads each host's output back from its log** for the summary, so it
+  isn't held in memory.
 
 See
 [`tty-simulation.md`](https://github.com/uhop/dotfiles/blob/e88f07ba5d2dad69c02afe5817c7fb45b245a22c/dev-docs/done/tty-simulation.md)

@@ -26,7 +26,7 @@ import {createZstdCompress, zstdCompress} from 'node:zlib';
 
 import {HELPER_LIB, PKG_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
-import {sanitizeForRect, stripAnsi} from './output.js';
+import {plainText} from './output.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
@@ -130,7 +130,7 @@ function ending(proc) {
 // host's text goes to the operator's terminal.
 export function failureText({code, stderr}) {
   if (!stderr) return code === null ? 'ended by a signal' : `exit ${code}`;
-  const lines = stripAnsi(sanitizeForRect(stderr)).split(/\r?\n/);
+  const lines = plainText(stderr).split(/\r?\n/);
   return (lines.length > 10 ? [...lines.slice(0, 9), '…'] : lines).join('\n');
 }
 
@@ -183,7 +183,7 @@ async function stageWrapper(address, hostName) {
 }
 
 // Probe the remote staging dir for existing files and their SHA-256 hashes.
-// Returns a Map<filename, sha256hex>. Uses a Python one-liner (Python 3.3+
+// Returns a Map<filename, {sha, executable}>. Uses a Python one-liner (Python 3.3+
 // is already a hard requirement for the PTY wrapper).
 //
 // Takes plain filenames (not full paths) so this function owns the
@@ -194,9 +194,9 @@ async function stageWrapper(address, hostName) {
 // metacharacters — shellQuote handles them.
 async function probeRemoteShas(address, fileNames) {
   const pyScript = [
-    'import hashlib,sys',
+    'import hashlib,os,sys',
     'for f in sys.argv[1:]:',
-    ' try:print(hashlib.sha256(open(f,"rb").read()).hexdigest(),f.rsplit("/",1)[-1])',
+    ' try:print(hashlib.sha256(open(f,"rb").read()).hexdigest(),"-x"[os.access(f,os.X_OK)],f.rsplit("/",1)[-1])',
     ' except:pass'
   ].join('\n');
   const quoted = fileNames.map(n => `${STAGING_DIR}/${shellQuote(n)}`).join(' ');
@@ -204,9 +204,8 @@ async function probeRemoteShas(address, fileNames) {
   const shas = new Map();
   if (r.code === 0) {
     for (const line of r.stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const [sha, name] = line.trim().split(/\s+/, 2);
-      if (sha && name) shas.set(name, sha);
+      const m = /^(\w+) ([-x]) (.+)$/.exec(line);
+      if (m) shas.set(m[3], {sha: m[1], executable: m[2] === 'x'});
     }
   }
   return shas;
@@ -222,7 +221,10 @@ async function uploadStagedFiles(address, hostName, files) {
     address,
     files.map(f => f.name)
   );
-  const needed = files.filter(f => remoteShas.get(f.name) !== f.sha);
+  const needed = files.filter(f => {
+    const there = remoteShas.get(f.name);
+    return there?.sha !== f.sha || (f.executable && !there.executable);
+  });
   if (needed.length === 0) return;
 
   // Decide compression once per batch. `hostHasZstd` reads the per-host

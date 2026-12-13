@@ -34,7 +34,7 @@ import {existsSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 
-import {COLOR} from './output.js';
+import {COLOR, finish} from './output.js';
 import {INVENTORY_PATH, isSelfAddress, loadInventory} from './inventory.js';
 import {
   HELPER_LIB,
@@ -562,5 +562,5 @@ export async function runDoctor() {
   }
 
   const failCount = renderSummary([...envChecks, ...hostResults]);
-  process.exit(failCount > 0 ? 1 : 0);
+  await finish(failCount > 0 ? 1 : 0);
 }

@@ -37,7 +37,19 @@ import {
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
-import {COLOR, buildStatusLine, sanitizeForRect, show, truncateStatus} from './output.js';
+import {
+  COLOR,
+  Cleaner,
+  Lines,
+  Outlet,
+  buildStatusLine,
+  display,
+  finish,
+  show,
+  showLog,
+  stripAnsi,
+  truncateStatus
+} from './output.js';
 import {HostSlot, Rectangle, StatusBoard} from './render.js';
 import {isSelfAddress} from './inventory.js';
 import {
@@ -235,6 +247,12 @@ process.on('SIGINT', () => {
   cancelAll('SIGINT');
 });
 for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => cancelAll(sig));
+// The reader of our output left: the terminal's closing in another form.
+process.stdout.on('error', err => {
+  if (err.code !== 'EPIPE') throw err;
+  if (ACTIVE_CHILDREN.size > 0) cancelAll('SIGPIPE');
+  else if (!cleaningUp) process.exit();
+});
 
 function cancelAll(sig) {
   if (cleaningUp) return;
@@ -450,13 +468,13 @@ function stdinWatchTimeoutMs() {
 // Throws on spawn failure; sidecar fetch errors are non-fatal (logged to
 // stderr) and result in an empty event list.
 async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, sudoPassword}) {
-  const cols = process.stdout.columns || 80;
-  const rows = process.stdout.rows || 24;
+  const cols = display.columns || 80;
+  const rows = display.rows || 24;
 
   const logDir = join(LOG_DIR, hostName, playbook);
   mkdirSync(logDir, {recursive: true});
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const logPath = join(logDir, `${stamp}.log`);
+  let logPath = join(logDir, `${stamp}.log`);
   const log = createWriteStream(logPath);
 
   const start = Date.now();
@@ -467,30 +485,19 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   let stuckReason = null;
   let recentBuf = '';
   let lastChunkAt = Date.now();
+  let paused = false; // while our own reader is behind
   let idleTimer = null;
   let killTimer = null;
   const idleTimeoutMs = stdinWatchTimeoutMs();
 
-  // Rolling tail of the last N non-blank lines (from stdout AND stderr)
-  // for the post-run failure-context display. ANSI codes are stripped
-  // before storing so the printed context stays clean.
-  const tailBuf = [];
-  let tailLineFragment = '';
-  const appendToTail = textChunk => {
-    const cleaned = textChunk
-      .toString('utf8')
-      .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '') // strip CSI
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // strip OSC
-      .replace(/\r/g, '');
-    tailLineFragment += cleaned;
-    const lines = tailLineFragment.split(/\r?\n/);
-    tailLineFragment = lines.pop() || '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      tailBuf.push(line.trim());
-      if (tailBuf.length > TAIL_MAX_LINES) tailBuf.shift();
-    }
+  // The last non-blank lines of both streams, shown when the run fails.
+  const tail = [];
+  const keepTail = line => {
+    if (!line.trim()) return;
+    tail.push(line.trim());
+    if (tail.length > TAIL_MAX_LINES) tail.shift();
   };
+  const tails = [new Lines(keepTail), new Lines(keepTail)];
 
   let noExec = false;
   let result;
@@ -567,7 +574,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       if (idleTimeoutMs > 0) {
         const pollMs = Math.max(1000, Math.min(5000, Math.floor(idleTimeoutMs / 2)));
         idleTimer = setInterval(() => {
-          if (stuckReason) return;
+          if (stuckReason || paused) return;
           if (Date.now() - lastChunkAt > idleTimeoutMs) killChild('idle');
         }, pollMs);
       }
@@ -575,8 +582,8 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       let sudoInjections = 0;
       const WRONG_PASSWORD_RE = /Sorry, try again|Authentication failed/;
 
-      const checkForStuck = chunk => {
-        recentBuf = (recentBuf + chunk.toString('utf8')).slice(-STDIN_RECENT_BUF_MAX);
+      const checkForStuck = text => {
+        recentBuf = (recentBuf + text).slice(-STDIN_RECENT_BUF_MAX);
         if (stuckReason) return;
 
         // Count how many password prompts have appeared so far.
@@ -650,32 +657,35 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         return rest;
       };
 
+      // What both streams owe: the log has the bytes, the tail and the
+      // detector the bare text. Returns the text for the display.
+      const take = (chunk, cleaner, lines) => {
+        log.write(chunk);
+        lastChunkAt = Date.now();
+        const text = cleaner.feed(chunk);
+        const bare = stripAnsi(text);
+        lines.feed(bare);
+        checkForStuck(bare);
+        return text;
+      };
+      const outCleaner = new Cleaner();
       child.stdout.on('data', chunk => {
         const trimmed = stripPreamble(chunk);
-        if (trimmed === null) return; // still waiting for the preamble newline
-        if (trimmed.length === 0) return;
-        // Log gets the trimmed byte stream (forensic copy minus the
-        // wrapper's preamble line). The display path gets the sanitized
-        // version so terminal queries from remote tools cannot reach
-        // the user's terminal regardless of mode.
-        log.write(trimmed);
-        if (onChunk) onChunk(sanitizeForRect(trimmed));
-
-        lastChunkAt = Date.now();
-        appendToTail(trimmed);
-        checkForStuck(trimmed);
+        if (trimmed === null || trimmed.length === 0) return;
+        const room = onChunk?.(take(trimmed, outCleaner, tails[0]));
+        if (!room) return;
+        paused = true;
+        child.stdout.pause();
+        room.then(() => {
+          paused = false;
+          lastChunkAt = Date.now();
+          child.stdout.resume();
+        });
       });
-      child.stderr.on('data', chunk => {
-        log.write(chunk);
-        // stderr does not feed the live display (rectangle / status board)
-        // but it does feed the failure-context tail and the stuck-on-input
-        // detector. macOS sudo writes its "a terminal is required" error
-        // to stderr only — without this, the local @self path would
-        // miss it entirely.
-        lastChunkAt = Date.now();
-        appendToTail(chunk);
-        checkForStuck(chunk);
-      });
+      // Not shown live. macOS sudo writes "a terminal is required" here only,
+      // which the detector needs on an @self run.
+      const errCleaner = new Cleaner(false);
+      child.stderr.on('data', chunk => take(chunk, errCleaner, tails[1]));
       child.on('error', reject);
       child.on('close', (code, signal) => {
         HOST_INTERRUPTERS.delete(hostName);
@@ -695,18 +705,10 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   await new Promise(resolve => log.end(resolve));
   // A host without the playbook ran nothing, so its log is empty noise.
   if (noExec) {
-    try {
-      if (statSync(logPath).size === 0) unlinkSync(logPath);
-    } catch {}
+    unlinkSync(logPath);
+    logPath = '';
   }
-
-  // Flush any trailing partial line into the tail buffer (rare — most
-  // stream chunks end on a newline — but matters for processes that die
-  // mid-line without a final \n).
-  if (tailLineFragment.trim()) {
-    tailBuf.push(tailLineFragment.trim());
-    if (tailBuf.length > TAIL_MAX_LINES) tailBuf.shift();
-  }
+  for (const lines of tails) lines.end();
 
   let events = [];
   if (!noExec) {
@@ -747,11 +749,11 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   // wait-status from the wrapped script). The status word reflects the
   // detection signal so the user can distinguish "needs sudo" from a
   // genuine non-zero exit.
-  // The noexec line means the host lacks its own copy, and runInstalledFirst
-  // pushes this machine's; a run it does not retry reports a skip.
-  const ok = noExec || (!stuckReason && !result.signal && result.code === 0);
+  // On the noexec line runInstalledFirst pushes this machine's copy, so one
+  // that stands is a copy just staged that the host still can't execute.
+  const ok = !noExec && !stuckReason && !result.signal && result.code === 0;
   const statusWord = noExec
-    ? 'skipped'
+    ? 'not executable there'
     : stuckReason
       ? stuckReason === 'sudo'
         ? 'needs sudo'
@@ -773,7 +775,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
     statusWord,
     stuckReason,
     noExec,
-    tail: tailBuf
+    tail
   };
 }
 
@@ -834,7 +836,7 @@ async function runHostSingle({
       rect.finish();
     },
     interrupt:
-      rect.active || process.stderr.isTTY
+      rect.active || display.isTTY
         ? () => {
             const outcome = interruptHost(hostName);
             if (!outcome) return false;
@@ -845,6 +847,7 @@ async function runHostSingle({
         : null
   });
 
+  const outlet = new Outlet();
   let summary;
   try {
     summary = await runInstalledFirst(
@@ -854,10 +857,7 @@ async function runHostSingle({
           hostName,
           ...attempt,
           sudoPassword,
-          onChunk: chunk => {
-            if (rect.active) rect.feed(chunk);
-            else process.stdout.write(chunk);
-          }
+          onChunk: text => (rect.active ? rect.feed(text) : outlet.feed(text))
         }),
       {makeChild, getSidecarText},
       pushAttempt
@@ -872,6 +872,7 @@ async function runHostSingle({
   live = false;
   setLiveDisplay(null);
   rect.finish();
+  outlet.end();
 
   const elapsed = (summary.elapsedMs / 1000).toFixed(1);
   show(
@@ -914,7 +915,7 @@ async function runHostSingle({
   // will call process.exit(130) once the remote-kill ssh subprocesses
   // have had a chance to deliver their commands. Without this guard,
   // our normal exit could race with cleanup and cut it short.
-  if (!cleaningUp) process.exit(summary.result.code ?? 1);
+  if (!cleaningUp) await finish(summary.ok ? 0 : summary.result.code || 1);
 }
 
 // Render the captured tail of output (last few non-blank lines) under a
@@ -922,7 +923,7 @@ async function runHostSingle({
 // the indent so it doesn't wrap and break the surrounding layout.
 function renderFailureTail(tail) {
   if (!tail || tail.length === 0) return;
-  const cols = process.stderr.columns || process.stdout.columns || 80;
+  const cols = display.columns || 80;
   const indent = '  … ';
   const max = Math.max(20, cols - indent.length);
   for (const line of tail) {
@@ -1270,11 +1271,11 @@ export async function runLocally({
 // caller can set the process exit code.
 //
 // `showCapturedOutput` toggles between the two rendering modes:
-//   true  → exec/put/get — show slot.capturedOutput under each host
-//           status line, no sidecar events (none were collected).
+//   true  → exec/put/get — show each host's log, or a transfer's message,
+//           under its status line, no sidecar events (none were collected).
 //   false → playbook — show renderSummary(events) and, for failed hosts,
 //           the failure tail plus log path.
-function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
+async function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
   let okCount = 0;
   let failCount = 0;
   let offlineCount = 0;
@@ -1296,11 +1297,10 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
       }) + '\n'
     );
     if (showCapturedOutput) {
-      if (slot.capturedOutput && slot.capturedOutput.trim()) {
-        for (const line of slot.capturedOutput.trimEnd().split(/\r?\n/)) {
-          show(`  ${line}\n`);
-        }
+      if (slot.message) {
+        for (const line of slot.message.split(/\r?\n/)) show(`  ${line}\n`);
       }
+      if (slot.logPath) await showLog(slot.logPath, '  ');
       if (slot.state !== 'ok' && !slot.isOffline && slot.statusWord !== 'skipped') {
         if (slot.logPath) {
           show(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
@@ -1405,14 +1405,14 @@ export async function runFanout({
           logPath: '',
           elapsedMs: Date.now() - start
         };
-        if (message) summary.capturedOutput = message;
+        if (message) summary.message = message;
         board.hostFinished(slot.name, summary);
       } catch (err) {
         const detail = err.stderr ? `${err.message}\n${err.stderr}` : err.message;
         board.hostFinished(slot.name, {
           ok: false,
           statusWord: truncateStatus(err.message),
-          capturedOutput: detail,
+          message: detail,
           events: [],
           logPath: '',
           elapsedMs: Date.now() - start
@@ -1485,7 +1485,6 @@ export async function runFanout({
     }
 
     try {
-      const capturedChunks = command ? [] : null;
       const summary = await runInstalledFirst(
         next =>
           runHost({
@@ -1493,15 +1492,11 @@ export async function runFanout({
             hostName: slot.name,
             ...next,
             sudoPassword,
-            onChunk: chunk => {
-              board.hostChunk(slot.name, chunk);
-              if (capturedChunks) capturedChunks.push(chunk);
-            }
+            onChunk: text => board.hostChunk(slot.name, text)
           }),
         attempt,
         pushAttempt
       );
-      if (capturedChunks) summary.capturedOutput = capturedChunks.join('');
       board.hostFinished(slot.name, summary);
     } catch (err) {
       board.hostFinished(slot.name, {
@@ -1537,7 +1532,7 @@ export async function runFanout({
   setLiveDisplay(null);
   board.finish();
 
-  const {failCount} = renderFanoutSummary(slots, {
+  const {failCount} = await renderFanoutSummary(slots, {
     logLabel,
     verbose,
     showCapturedOutput: !!(transfer || command)
@@ -1549,5 +1544,5 @@ export async function runFanout({
   }
 
   // Skip if a signal handler is already cleaning up — see runHostSingle.
-  if (!cleaningUp) process.exit(failCount > 0 ? 1 : 0);
+  if (!cleaningUp) await finish(failCount > 0 ? 1 : 0);
 }

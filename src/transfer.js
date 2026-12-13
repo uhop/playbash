@@ -26,7 +26,7 @@ import {basename, dirname, join, posix} from 'node:path';
 import {Readable} from 'node:stream';
 import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
-import {COLOR, buildStatusLine, show, truncateStatus} from './output.js';
+import {COLOR, buildStatusLine, finish, show, truncateStatus} from './output.js';
 import {die} from './errors.js';
 import {isSelfAddress} from './inventory.js';
 import {expandTemplate, runFanout} from './runner.js';
@@ -211,7 +211,7 @@ async function runTransferSingle(target, mode, transferFn) {
     if (status !== err.message) {
       for (const line of err.message.split(/\r?\n/)) show(`  ${line}\n`);
     }
-    process.exit(1);
+    await finish(1);
   }
 }
 

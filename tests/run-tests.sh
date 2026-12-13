@@ -66,6 +66,15 @@ lacks_line() { ! grep -qxF -- "$2" <<<"$1"; }
 matches() { grep -qE -- "$2" <<<"$1"; }
 said() { grep -qF -- "$1" "$work/stderr"; }
 not_said() { ! grep -qF -- "$1" "$work/stderr"; }
+showed() { grep -qF -- "$1" "$work/stdout"; }
+not_showed() { ! grep -qF -- "$1" "$work/stdout"; }
+# Runs a command, keeps what it prints in $work/stdout and $work/stderr, and prints its stdout.
+kept() {
+  local rc=0
+  "$@" >|"$work/stdout" 2>|"$work/stderr" || rc=$?
+  cat "$work/stdout"
+  return "$rc"
+}
 no_ssh() { [[ ! -e $work/ssh.log ]]; }
 section() { awk -v head="$2" '$0 == head { on = 1; next } /^[^ ]/ { on = 0 } on' <<<"$1"; }
 # GNU timeout is missing on a Mac without coreutils; there the run goes unguarded.
@@ -282,7 +291,7 @@ inventory '{"inst": "inst", "half": "half", "failing": "failing", "bare": "bare"
 on_hosts() {
   local cmd=$1
   shift
-  (export PATH="$work/hostbin:$PATH" && time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@" 2>|"$work/stderr")
+  (export PATH="$work/hostbin:$PATH" && kept time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@")
 }
 staged() { [[ -e $HOSTS_DIR/$1/.cache/playbash-staging/$2 ]]; }
 same_as_package() { cmp -s "$libs/$2" "$HOSTS_DIR/$1/.cache/playbash-staging/$2"; }
@@ -293,7 +302,7 @@ check 'the helper is staged' same_as_package inst playbash.sh
 check 'and the wrapper' same_as_package inst playbash-wrap.py
 check 'and the package-manager steps' same_as_package inst playbash-pkg.sh
 check 'the playbook is not pushed' bash -c '! [[ -e $1 ]]' _ "$HOSTS_DIR/inst/.cache/playbash-staging/playbash-greet"
-check 'and the run is not marked' not_said '(pushed)'
+check 'and the run is not marked' not_showed '(pushed)'
 { printf '%s\n' '# changed on the host' >>"$HOSTS_DIR/inst/.cache/playbash-staging/playbash.sh"; } 2>/dev/null || true
 command rm -f "$HOSTS_DIR/inst/.cache/playbash-staging/playbash-wrap.py"
 out=$(on_hosts run inst greet || true)
@@ -303,19 +312,19 @@ check 'a staged wrapper that is gone comes back' same_as_package inst playbash-w
 out=$(on_hosts run bare greet || true)
 check 'a host without it gets this machine'"'"'s copy' matches "$out" 'greet: this machine on bare'
 check 'pushed with the wrapper' staged bare playbash-wrap.py
-check 'and marked' said '✓ bare greet in'
-check 'as pushed' said '(pushed)'
+check 'and marked' showed '✓ bare greet in'
+check 'as pushed' showed '(pushed)'
 check 'one log, the pushed run'"'"'s: the empty first one is gone' \
   test "$(find "$HOME/.cache/playbash/runs/bare/greet" -name '*.log' | wc -l)" -eq 1
 out=$(on_hosts run half greet || true)
 check 'old installed copies without the playbook get it pushed too' matches "$out" 'greet: this machine on half'
 on_hosts run failing greet >/dev/null || true
-check 'a host'"'"'s playbook that fails is a failure, not a push' said 'exit 3'
-check 'nothing pushed' not_said '(pushed)'
+check 'a host'"'"'s playbook that fails is a failure, not a push' showed 'exit 3'
+check 'nothing pushed' not_showed '(pushed)'
 on_hosts run pair greet >/dev/null || true
 check 'a fan-out pushes only where it is missing' bash -c \
   'grep -q "✓ bare greet in .*(pushed)" "$1" && grep -q "✓ inst greet in" "$1" && ! grep -q "inst greet in .*(pushed)" "$1"' \
-  _ "$work/stderr"
+  _ "$work/stdout"
 out=$(on_hosts exec bare2 -- echo exec-ran || true)
 check 'exec stages the wrapper' matches "$out" 'exec-ran'
 check 'the wrapper is staged' staged bare2 playbash-wrap.py
@@ -341,7 +350,7 @@ mine "$HOSTS_DIR/inst/.local/bin" "the host's own"
 inventory '{"inst": "inst", "fresh": "fresh"}'
 out=$(on_hosts run fresh hello || true)
 check 'neither the host nor this machine has it: the bundled example runs' matches "$out" '^hello from '
-check 'pushed, and the run succeeds' bash -c 'grep -q "✓ fresh hello in .*(pushed)" "$1"' _ "$work/stderr"
+check 'pushed, and the run succeeds' bash -c 'grep -q "✓ fresh hello in .*(pushed)" "$1"' _ "$work/stdout"
 out=$(on_hosts run inst hello || true)
 check 'the host'"'"'s own copy still runs first' matches "$out" "hello: the host's own"
 out=$(unset PLAYBASH_LIBS && on_hosts run @self hello || true)
@@ -361,7 +370,7 @@ check 'on @self as well' matches "$out" "hello: this machine's"
 check 'and list shows it as its own' has_line "$(playbash list)" 'hello'
 command rm -f "$HOME/.local/bin/playbash-hello"
 on_hosts run fresh nosuch >/dev/null || true
-check 'a name found nowhere is a failure' said 'playbook "nosuch" not found'
+check 'a name found nowhere is a failure' showed 'playbook "nosuch" not found'
 check 'and so is .., which names a folder of the package' fails playbash run @self ..
 check 'with the same message' said 'playbook ".." not found'
 mv "$HOME/.local/bin/playbash-greet" "$work/greet.away"
@@ -379,7 +388,7 @@ if zsh_bin=$(command -v zsh); then
   on_zsh_hosts() {
     local cmd=$1
     shift
-    (export PATH="$work/zshbin:$PATH" && time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@" 2>|"$work/stderr")
+    (export PATH="$work/zshbin:$PATH" && kept time_limit "$HOME/.local/bin/playbash" "$cmd" -N "$@")
   }
   greet "$HOSTS_DIR/zown/.local/bin" 'the host'
   printf '%s\n' '#!/usr/bin/env bash' 'echo "ztree ran from $(basename "$(dirname "$0")")"' >|"$work/ztree/main.sh"
@@ -434,10 +443,10 @@ check 'a directory runs its main.sh, which finds its siblings' matches "$out" 't
 out=$(on_hosts run @self "$pushed/hello.sh" || true)
 check 'run with a path on @self does the same' matches "$out" "hello ran on $self_name"
 on_hosts push inst,@self "$pushed/hello.sh" >/dev/null || true
-check 'in a fan-out @self runs it too' said "✓ $self_name hello.sh in"
-check 'beside the other host' said '✓ inst hello.sh in'
+check 'in a fan-out @self runs it too' showed "✓ $self_name hello.sh in"
+check 'beside the other host' showed '✓ inst hello.sh in'
 on_hosts push inst,@self "$pushed/{host}/t.sh" >/dev/null || true
-check 'a template with no file for @self skips it' said '1 ok, 1 skipped'
+check 'a template with no file for @self skips it' showed '1 ok, 1 skipped'
 
 printf '=== Ctrl-C ===\n'
 # A terminal's Ctrl-C reaches a process group whose SIGINT is at its default; a background
@@ -577,7 +586,7 @@ for kind in $kinds; do
   check 'with its mode' test "$(mode_of "$to/got")" = -rw-------
   printf 'mine\n' >"$to/kept"
   check 'get of a file the host lacks fails' fails on_hosts get inst "$xfer/none" "$to/kept"
-  check 'says why' said 'No such file'
+  check 'says why' showed 'No such file'
   check 'and leaves the local file alone' test "$(<"$to/kept")" = mine
   printf 'x\n' >"$to/suid"
   chmod 4755 "$to/suid"
@@ -600,9 +609,9 @@ for kind in $kinds; do
     rc=0
     on_hosts put inst "$xfer/mute" "$to/mute" || rc=$?
     check 'put of a folder tar cannot read ends with a failure' test "$rc" = 1
-    check 'in its words' said 'Permission denied'
+    check 'in its words' showed 'Permission denied'
     check 'and so does get' fails on_hosts get inst "$xfer/mute" "$to/mute-got"
-    check 'in them too' said 'Permission denied'
+    check 'in them too' showed 'Permission denied'
   fi
   check 'no temporary file is left' test -z "$(find "$xfer" -name '.playbash-*')"
 done
@@ -617,18 +626,69 @@ check 'and leaves the file that was there' test "$(<"$xfer/kept")" = mine
 mkdir -p "$work/padbin"
 sed 's|exec sh -c "$1"|sh -c "$1"; case $1 in *"tar cf"*) head -c 3000000 /dev/zero ;; esac|' "$work/hostbin/ssh" >|"$work/padbin/ssh"
 chmod +x "$work/padbin/ssh"
-(export PATH="$work/padbin:$PATH" && "$HOME/.local/bin/playbash" get -N inst "$xfer/dir" "$xfer/padded" 2>|"$work/stderr") || true
-check 'a tar stream with more after its end mark is a whole folder' said '✓ inst get'
+(export PATH="$work/padbin:$PATH" && kept "$HOME/.local/bin/playbash" get -N inst "$xfer/dir" "$xfer/padded") >/dev/null || true
+check 'a tar stream with more after its end mark is a whole folder' showed '✓ inst get'
 command rm -f "$caps/a.json"
 playbash put -N a "$xfer/f" "$xfer/never" >/dev/null || true
 mkdir -p "$work/rudebin"
 printf '%s\n' '#!/bin/sh' 'printf "\033]0;owned\007\033[31mno entry\033[0m\n" >&2' 'exit 1' >|"$work/rudebin/ssh"
 chmod +x "$work/rudebin/ssh"
-(export PATH="$work/rudebin:$PATH" && "$HOME/.local/bin/playbash" get -N inst /x "$xfer/y" 2>|"$work/stderr") || true
+(export PATH="$work/rudebin:$PATH" && kept "$HOME/.local/bin/playbash" get -N inst /x "$xfer/y") >/dev/null || true
 check "a host's error is shown without its escapes" bash -c \
-  'grep -q "no entry" "$1" && ! grep -q "$(printf "\033")" "$1"' _ "$work/stderr"
+  'grep -q "no entry" "$1" && ! grep -q "$(printf "\033")" "$1"' _ "$work/stdout"
 check 'a host that cannot be asked is not recorded as having no zstd' bash -c '! [[ -e $1 ]]' _ "$caps/a.json"
 chmod -R u+rwX "$xfer"
+
+printf '=== what a run prints, and where ===\n'
+inventory '{"inst": "inst", "bare": "bare", "pair": ["inst", "bare"]}'
+esc=$'\033'
+book() { printf '%s\n' '#!/usr/bin/env bash' "$2" >|"$HOME/.local/bin/playbash-$1" && chmod +x "$HOME/.local/bin/playbash-$1"; }
+book loud 'printf "\033[1;36mred?\033[0m\033]0;title\007\033[2 q\033[4@\033[>4;2mplain\n"; printf "10%%\r55%%\rdone\n"; printf "last"'
+out=$(on_hosts run inst loud || true)
+check 'piped, a run prints whole lines with no escapes' test "$(head -3 <<<"$out")" = $'red?plain\ndone\nlast'
+check 'no carriage return' bash -c '! grep -q "$(printf "\r")" "$1"' _ "$work/stdout"
+check 'then how it ended' matches "$(sed -n 4p <<<"$out")" '^✓ inst loud in .*\(pushed\)$'
+check 'and nothing on stderr' test ! -s "$work/stderr"
+book parts 'printf "\303"; sleep 0.3; printf "\251 \033"; sleep 0.3; printf "]0;ti"; sleep 0.3; printf "tle\007 \033[3"; sleep 0.3; printf "1mend\033[0m\n"'
+out=$(on_hosts run inst parts || true)
+check 'a character or an escape in two chunks is read whole' has_line "$out" 'é  end'
+book bulk 'head -c 3000000 /dev/zero | tr "\0" a; echo'
+slow_direct() { (export PATH="$work/hostbin:$PATH" && "$HOME/.local/bin/playbash" "$@" 2>/dev/null) | { sleep 1; tr -cd a | wc -c; }; }
+check 'a slow reader gets all of it' test "$(slow_direct run -N inst bulk | tr -d ' ')" -ge 3000000
+check 'and from this machine' test "$(slow_direct run @self bulk | tr -d ' ')" -ge 3000000
+book calm 'trap "exit 0" TERM; sleep 20 & wait'
+check 'a run stopped for silence fails, whatever its playbook exits with' \
+  fails env PLAYBASH_STDIN_WATCH_TIMEOUT=1 "$HOME/.local/bin/playbash" run @self calm
+book bit 'echo it ran'
+on_hosts run bare bit >/dev/null || true
+chmod -x "$HOSTS_DIR/bare/.cache/playbash-staging/playbash-bit"
+check 'a staged playbook that lost its exec bit is staged again' matches "$(on_hosts run bare bit || true)" '^it ran$'
+out=$(on_hosts exec pair -- 'printf "a\rb\033[31mc\033[0m\n\nd"' || true)
+check 'exec on several hosts prints each one'"'"'s output under its name' \
+  matches "$(tr '\n' '|' <<<"$out")" '✓ inst exec in [0-9.]*s\|  bc\|\|  d\|✓ bare exec in [0-9.]*s\|  bc\|\|  d\|'
+check 'and nothing on stderr' test ! -s "$work/stderr"
+book news 'source "$PLAYBASH_LIBS/playbash.sh"; playbash_reboot "kernel updated"'
+on_hosts run pair news --report >/dev/null || true
+check 'with --report, stdout has the report' showed 'reboot - kernel updated'
+check 'alone' not_showed '✓'
+check 'and stderr the summary' said '✓ inst news in'
+# The wrapper gives its command a terminal, and prints its pid first.
+terminal() { env -u NO_COLOR -u PLAYBASH_NO_COLOR "${@:2}" python3 -u "$wrapper" sh -c "$1" </dev/null | sed 1d; }
+pb="PATH='$work/hostbin':\$PATH '$HOME/.local/bin/playbash'"
+check 'on a terminal colors stay' matches "$(terminal "$pb run -N -n 0 inst loud")" "$esc\[1;36mred"
+check 'and not with NO_COLOR' bash -c '! grep -q "$2" <<<"$1"' _ "$(terminal "$pb run -N -n 0 inst loud" NO_COLOR=1)" "$esc\["'[0-9;]*m'
+terminal "$pb doctor >|'$work/doc.txt'" >/dev/null || true
+check 'a file gets none from a terminal' bash -c 'grep -q "playbash doctor" "$1" && ! grep -q "$2" "$1"' _ "$work/doc.txt" "$esc"
+out=$(kept "$HOME/.local/bin/playbash" log inst loud || true)
+check 'log prints the same lines' test "$(head -3 <<<"$out")" = $'red?plain\ndone\nlast'
+book chatty 'while :; do echo tick; echo tick >>"$HOME/ticks"; sleep 0.1; done'
+(export PATH="$work/hostbin:$PATH" && time_limit "$HOME/.local/bin/playbash" run -N inst chatty 2>|"$work/stderr") | head -2 >/dev/null || true
+sleep 1
+ticks=$(wc -l <"$HOSTS_DIR/inst/ticks")
+sleep 0.5
+check 'a reader that leaves ends the run' test "$(wc -l <"$HOSTS_DIR/inst/ticks")" = "$ticks"
+check 'and says so, with no crash' bash -c 'grep -q "SIGPIPE" "$1" && ! grep -q "node:" "$1"' _ "$work/stderr"
+command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,bit,news,chatty}
 
 printf '=== package-manager steps ===\n'
 # Stub managers and a stub sudo log each command line; PATH holds them and the

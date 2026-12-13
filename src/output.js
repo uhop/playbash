@@ -1,43 +1,106 @@
 // src/output.js — what a run prints: where it goes, its colors, the escapes a
 // host's text may keep, and its lines. The live views in render.js build on it.
 
-// The run's display: live views, notices, the summary.
-const shown = process.stderr;
-export const show = text => shown.write(text);
+import {createReadStream} from 'node:fs';
+import {StringDecoder} from 'node:string_decoder';
 
-// --- ANSI utilities ---
+// A line, or an escape, past this many characters is not held any longer.
+const HELD_MAX = 65536;
 
-// Strips all CSI sequences. Matches console-toolkit's `matchCsiNoGroups`:
-// ESC '[' + params (0x30-0x3F) + intermediates (0x20-0x2F) + final (0x40-0x7E).
-const CSI_RE = /\x1B\[[\x30-\x3F]*[\x20-\x2F]*[\x40-\x7E]/g;
+// --- the display ---
 
-export const stripAnsi = s => s.replace(CSI_RE, '');
+// Legible on a dark and on a light background: orange (208) and not yellow for
+// warnings, and the failure mark as bright white on red.
+const CODES = {
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  green: '\x1b[32m',
+  red: '\x1b[31m',
+  orange: '\x1b[38;5;208m',
+  magenta: '\x1b[35m',
+  fail: '\x1b[1;97;41m'
+};
+export const COLOR = {};
+
+// Where a run shows itself: stdout, or stderr while --report has stdout to
+// itself. Colors follow it. NO_COLOR with any value turns them off
+// (https://no-color.org), and PLAYBASH_NO_COLOR for playbash alone.
+export let display;
+let colored;
+export function showOn(stream) {
+  display = stream;
+  colored = stream.isTTY && !('NO_COLOR' in process.env) && !('PLAYBASH_NO_COLOR' in process.env);
+  for (const [name, code] of Object.entries(CODES)) COLOR[name] = colored ? code : '';
+}
+showOn(process.stdout);
+
+// Print on the display. Returns a promise while its reader is behind, which
+// resolves when there is room again.
+let behind = null;
+export function show(text) {
+  if (display.write(text)) return null;
+  behind ??= new Promise(resolve =>
+    display.once('drain', () => {
+      behind = null;
+      resolve();
+    })
+  );
+  return behind;
+}
+
+// Exit once everything printed has left: process.exit drops what a pipe has
+// not taken yet.
+export async function finish(code) {
+  process.exitCode = code;
+  await Promise.all(
+    [process.stdout, process.stderr].map(
+      stream => new Promise(resolve => stream.write('', () => resolve()))
+    )
+  );
+  process.exit(code);
+}
+
+// --- escapes ---
+
+// ECMA-48: CSI; OSC up to BEL or ST; DCS, SOS, PM, and APC up to ST; the rest.
+const ESCAPE_RE =
+  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]+[0-~]|(?![PX[\]^_])[0-~])/g;
+// One that the text ends inside of.
+const PARTIAL_RE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[PX^_][^\x1b]*\x1b?|[ -/]*)$/;
+const COLOR_RE = /^\x1b\[[0-9;:]*m$/;
+// An ESC that starts nothing, and the one-character forms of the above.
+const STRAY_RE = /\x1b(?!\[[0-9;:]*m)|[\x80-\x9f]/g;
+
+export const stripAnsi = s => s.replace(ESCAPE_RE, '');
 
 export function visibleLength(s) {
   return stripAnsi(s).length;
 }
 
-// Strip escape sequences that would interfere with the rectangle's cursor
-// management. Keeps SGR (color) so the rectangle is still pretty. The full
-// uncut byte stream still goes to the log file unchanged.
-//
-// Chunk boundaries can split an escape sequence; we accept the rare case
-// of a partial sequence leaking through. Tools tend to emit escape
-// sequences in single writes, so this is rare in practice.
-export function sanitizeForRect(input) {
-  const text = typeof input === 'string' ? input : input.toString('utf8');
-  return (
-    text
-      // OSC: ESC ] ... BEL or ESC \
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-      // DCS / SOS / PM / APC: ESC [PX^_] ... ESC \
-      .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
-      // CSI sequences whose final byte is NOT 'm' (SGR is 'm', drop the rest)
-      .replace(/\x1b\[[0-9;?<>!]*[A-Za-ln-z]/g, '')
-      // Two-char ESC sequences (ESC c reset, ESC =/> keypad, ESC 7/8 save/restore, etc.)
-      .replace(/\x1b[=>cDEHMNOZ()78]/g, '')
-  );
+// Turns a host's bytes into text that can't drive the operator's terminal:
+// colors stay, where the display has them, and every other escape goes. A
+// character or an escape split between two chunks is held until it is whole.
+export class Cleaner {
+  constructor(keepColors = colored) {
+    this.keepColors = keepColors;
+    this.decoder = new StringDecoder('utf8');
+    this.held = '';
+  }
+  feed(chunk) {
+    let text = this.held + this.decoder.write(chunk);
+    const at = text.search(PARTIAL_RE);
+    this.held = at < 0 ? '' : text.slice(at);
+    if (at >= 0) text = text.slice(0, at);
+    // Still inside it, so its opening is enough to drop the rest.
+    if (this.held.length > HELD_MAX) this.held = this.held.slice(0, 2);
+    return text
+      .replace(ESCAPE_RE, escape => (this.keepColors && COLOR_RE.test(escape) ? escape : ''))
+      .replace(STRAY_RE, '');
+  }
 }
+
+export const plainText = text => new Cleaner(false).feed(Buffer.from(text));
 
 // Truncate to `width` visible columns, copying ANSI codes through
 // verbatim (they take zero columns). Always closes with a reset to
@@ -62,46 +125,7 @@ export function truncateToWidth(s, width) {
   return out + '\x1b[0m';
 }
 
-// --- Color palette ---
-//
-// Active only when stderr is a tty AND no NO_COLOR-style override is set.
-// Falls back to empty strings otherwise so redirected, piped, or NO_COLOR
-// output stays plain.
-//
-// The palette is chosen to be legible on both dark and light terminal
-// backgrounds:
-//
-//   - green / red / magenta: default ANSI, work on both.
-//   - orange (256-color 208) for warnings instead of yellow 33, which
-//     is essentially invisible on a white background.
-//   - failure glyph uses bg-color so the bg dominates either way.
-//   - dim and bold are background-independent.
-//
-// NO_COLOR is the de facto standard (https://no-color.org); any value,
-// including empty, disables colors. PLAYBASH_NO_COLOR is the local
-// override for users who want colors elsewhere but not here.
-
-const COLOR_ENABLED =
-  process.stderr.isTTY && !('NO_COLOR' in process.env) && !('PLAYBASH_NO_COLOR' in process.env);
-
-export const COLOR = COLOR_ENABLED
-  ? {
-      reset: '\x1b[0m',
-      bold: '\x1b[1m',
-      dim: '\x1b[2m',
-      green: '\x1b[32m',
-      red: '\x1b[31m',
-      orange: '\x1b[38;5;208m',
-      magenta: '\x1b[35m',
-      // Failure marker: bold bright-white on red background. One glyph
-      // wide so column 1 stays aligned with successful runs.
-      fail: '\x1b[1;97;41m'
-    }
-  : Object.fromEntries(
-      ['reset', 'bold', 'dim', 'green', 'red', 'orange', 'magenta', 'fail'].map(k => [k, ''])
-    );
-
-// --- Status line builder (shared between single-host and fan-out) ---
+// --- status line ---
 
 // Short error / status messages shown after a ✗ glyph on a one-line row.
 // 60 chars is the widest we'll render before truncating; long stack-trace-y
@@ -138,20 +162,22 @@ export class Lines {
     this.pendingCR = false;
   }
   feed(text) {
-    for (const ch of text) {
+    for (const [part] of text.matchAll(/[^\r\n]+|[\r\n]/g)) {
+      if (part === '\r') {
+        this.pendingCR = true;
+        continue;
+      }
       if (this.pendingCR) {
         this.pendingCR = false;
-        if (ch !== '\n') this.current = '';
+        if (part !== '\n') this.current = '';
       }
-      if (ch === '\r') {
-        this.pendingCR = true;
-      } else if (ch === '\n') {
-        this.onLine(this.current);
-        this.current = '';
-      } else {
-        this.current += ch;
-      }
+      if (part !== '\n') this.current += part;
+      if (part === '\n' || this.current.length >= HELD_MAX) this.end();
     }
+  }
+  end() {
+    this.onLine(this.current);
+    this.current = '';
   }
 }
 
@@ -164,4 +190,64 @@ export class LastLines extends Lines {
     });
     this.committed = [];
   }
+}
+
+// Text for a file or a pipe: whole lines, each as it finally stood. CRLF is
+// one ending, and what a lone CR overwrote is gone. A line past HELD_MAX goes
+// out in parts. `feed` and `end` return what is ready.
+class FinalLines {
+  constructor(indent = '') {
+    this.indent = indent;
+    this.held = '';
+    this.inLine = false;
+  }
+  feed(text) {
+    this.held += text.replace(/\r+/g, '\r');
+    let end = this.held.lastIndexOf('\n') + 1;
+    if (this.held.length - end > HELD_MAX) end = this.held.search(/\r*$/);
+    const ready = this.held.slice(0, end);
+    this.held = this.held.slice(end);
+    return ready && this.settle(ready);
+  }
+  end() {
+    const rest = this.held;
+    this.held = '';
+    if (rest) return this.settle(`${rest}\n`);
+    return this.inLine ? '\n' : '';
+  }
+  settle(text) {
+    const lines = text.split(/\r*\n/).map(line => line.slice(line.lastIndexOf('\r') + 1));
+    const out = lines
+      .map((line, i) => (line && (i > 0 || !this.inLine) ? this.indent + line : line))
+      .join('\n');
+    this.inLine = lines.at(-1) !== '';
+    return out;
+  }
+}
+
+// Shows a stream of cleaned text as it comes: as it is on a terminal, by final
+// lines elsewhere.
+export class Outlet {
+  constructor() {
+    this.lines = display.isTTY ? null : new FinalLines();
+  }
+  feed(text) {
+    const ready = this.lines ? this.lines.feed(text) : text;
+    return ready && show(ready);
+  }
+  end() {
+    const rest = this.lines?.end();
+    if (rest) show(rest);
+  }
+}
+
+// Show a run's log, by final lines, each after `indent`.
+export async function showLog(path, indent) {
+  const cleaner = new Cleaner();
+  const lines = new FinalLines(indent);
+  for await (const chunk of createReadStream(path)) {
+    const ready = lines.feed(cleaner.feed(chunk));
+    if (ready) await show(ready);
+  }
+  await show(lines.end());
 }

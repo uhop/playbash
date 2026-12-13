@@ -25,7 +25,7 @@ import {
 } from '../src/commands.js';
 import {cmdGet, cmdPut} from '../src/transfer.js';
 import {die} from '../src/errors.js';
-import {COLOR, show} from '../src/output.js';
+import {COLOR, show, showOn} from '../src/output.js';
 import {filterSelf, isSelfAddress, loadInventory, resolveTargets} from '../src/inventory.js';
 import {runDoctor} from '../src/doctor.js';
 import {REMOTE_DIR} from '../src/paths.js';
@@ -152,6 +152,8 @@ if (values.help) {
   process.stdout.write(USAGE + '\n');
   process.exit(0);
 }
+
+if (values.report && ['run', 'push', 'debug'].includes(positionals[0])) showOn(process.stderr);
 
 if (positionals.length === 0) die(USAGE);
 const [command, ...rest] = positionals;
@@ -320,7 +322,7 @@ switch (command) {
     } else if (values.stats) {
       cmdLogStats(rest[0], rest[1], values['by-command']);
     } else {
-      cmdLog(rest[0], rest[1]);
+      await cmdLog(rest[0], rest[1]);
     }
     break;
   }
