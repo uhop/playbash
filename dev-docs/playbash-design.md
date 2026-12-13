@@ -593,8 +593,10 @@ design's question 7), so the bundled examples and the fleet's own scripts share 
   `/var/run/reboot-required` (with `.pkgs` as the reason), or Fedora's `needs-restarting -r` when
   its exit status is 1, and `softwareupdate` reports its own restart from its output.
 
-A step that needs root runs through `doas` where doas is set up (`/etc/doas.conf`), else `sudo`, the
-dotfiles' rule for their `sudo` alias, and directly as root. The command lines are fixed, so
+A step that needs root runs through `sudo`, and directly as root. What `sudo` is stays the caller's
+business: the dotfiles alias it to `doas` in `bootstrap.sh`, and since the step calls `sudo` in
+command position, an alias set before `playbash-pkg.sh` is sourced applies (Eugene, 2026-12-13;
+4.0.0 looked for `/etc/doas.conf` itself and printed `doas`). The command lines are fixed, so
 passwordless rules can name them exactly; with `-y` they are `apt update`, `apt upgrade -y`,
 `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`,
 `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and

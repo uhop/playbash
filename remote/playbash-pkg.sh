@@ -10,9 +10,8 @@
 #     playbash_pkg_reboot_check
 #
 # Each step prints the command line it runs, then runs it. A step that needs
-# root runs through doas where doas is set up (/etc/doas.conf), else sudo,
-# and directly when already root. The command lines never change, so a
-# passwordless sudo or doas rule can name each one exactly. Runs under
+# root runs through sudo, and directly when already root. The command lines
+# never change, so a passwordless rule can name each one exactly. Runs under
 # bash 3.2, Apple's /bin/bash.
 
 # The managers in the order a run takes them: the system's own first, then
@@ -20,18 +19,20 @@
 _PLAYBASH_PKG_UPGRADE='apt dnf zypper pacman apk softwareupdate brew mas flatpak snap'
 _PLAYBASH_PKG_CLEAN='apt dnf brew flatpak'
 
+_playbash_pkg_show() { printf '+ %s\n' "$*"; }
+
 _playbash_pkg_run() {
-  printf '+ %s\n' "$*"
+  _playbash_pkg_show "$@"
   "$@"
 }
 
 _playbash_pkg_root() {
   if [ "$(id -u)" -eq 0 ]; then
     _playbash_pkg_run "$@"
-  elif command -v doas >/dev/null 2>&1 && [ -f /etc/doas.conf ]; then
-    _playbash_pkg_run doas "$@"
   else
-    _playbash_pkg_run sudo "$@"
+    _playbash_pkg_show sudo "$@"
+    # in command position, so an alias the caller set before sourcing applies
+    sudo "$@"
   fi
 }
 

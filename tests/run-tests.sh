@@ -546,12 +546,11 @@ for t in bash sh env id uname head grep mktemp tee rm date cat sed tr dirname ba
 done
 stub() { printf '%s\n' '#!/bin/sh' "echo \"$1 \$*\" >>\"$pkglog\"" "${2:-exit 0}" >|"$pkgbin/$1" && chmod +x "$pkgbin/$1"; }
 for t in apt apt-get brew flatpak; do stub "$t"; done
-printf '%s\n' '#!/bin/sh' "echo \"sudo \$*\" >>\"$pkglog\"" 'exec "$@"' >|"$pkgbin/sudo"
-chmod +x "$pkgbin/sudo"
+for t in sudo doas; do stub "$t" 'exec "$@"'; done
 pkg() {
   command rm -f "$pkglog" "$work/pkg.jsonl"
-  PATH="$pkgbin" PLAYBASH_LIBS="$libs" PLAYBASH_REPORT="$work/pkg.jsonl" bash -c \
-    'source "$PLAYBASH_LIBS/playbash.sh"; source "$PLAYBASH_LIBS/playbash-pkg.sh"; '"$1" 2>|"$work/stderr"
+  PATH="$pkgbin" PLAYBASH_LIBS="$libs" PLAYBASH_REPORT="$work/pkg.jsonl" bash -c "${2-}"'
+    source "$PLAYBASH_LIBS/playbash.sh"; source "$PLAYBASH_LIBS/playbash-pkg.sh"; '"$1" 2>|"$work/stderr"
 }
 logged() { command paste -sd '|' "$pkglog" 2>/dev/null; }
 check 'the managers here, in run order' test "$(pkg 'playbash_pkg_managers upgrade' | command paste -sd ' ' -)" = 'apt brew flatpak'
@@ -566,6 +565,11 @@ if [[ $(id -u) -ne 0 ]]; then
   out=$(pkg 'playbash_pkg_upgrade apt')
   check 'without -y nothing answers its prompts' test "$(logged)" = 'sudo apt update|apt update|sudo apt upgrade|apt upgrade'
   check 'and each command line is shown before it runs' has_line "$out" '+ sudo apt upgrade'
+  stub snap
+  out=$(pkg 'playbash_pkg_upgrade snap' 'shopt -s expand_aliases; alias sudo=doas')
+  check "a caller's alias for sudo applies" test "$(logged)" = 'doas snap refresh|snap refresh'
+  check 'and the line shown still says sudo' has_line "$out" '+ sudo snap refresh'
+  command rm -f "$pkgbin/snap"
 fi
 pkg 'playbash_pkg_upgrade brew -y' >/dev/null
 check 'brew runs as the user' test "$(logged)" = 'brew update|brew upgrade -y'
