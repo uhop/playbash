@@ -572,10 +572,19 @@ playbash_warn  "disk usage above 80%" --target /var
 playbash_action reboot "kernel updated to 6.17.2"
 playbash_error "could not restart nginx, continuing"
 playbash_step  "package-upgrade"          # sets $PLAYBASH_STEP for subsequent events
-playbash_section services dcms daily      # runs a step in a subshell; a failure is recorded, the rest runs
+playbash_section services dcms daily      # a heading, then a step in a subshell; a failure is recorded, the rest runs
 playbash_local                            # this host's additions, if it has any (below)
 playbash_section_report                   # last line: a summary, and exit 1 if a section failed
 ```
+
+A section's heading is a blank line and its name; a package step's command line is the command as it
+runs. Both go to stdout through `_playbash_show`, bold cyan when stdout is a terminal (Eugene,
+2026-12-13, the look the dotfiles' `echoRun --bold` gave `upd`). The terminal is tested at each
+line, so a section redirected to a file stays plain there; a step that pipes its command, as
+`softwareupdate` does into `tee`, shows the line before the pipe. `NO_COLOR` and `PLAYBASH_NO_COLOR`
+turn off these and the colored events, by the rule `src/render.js` applies. An `@self` run starts
+the playbook on pipes, so its headings are plain. The colors are written out in `playbash.sh`:
+`options.bash` needs bash 4.
 
 ### Package-manager steps
 

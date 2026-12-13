@@ -19,10 +19,8 @@
 _PLAYBASH_PKG_UPGRADE='apt dnf zypper pacman apk softwareupdate brew mas flatpak snap'
 _PLAYBASH_PKG_CLEAN='apt dnf brew flatpak'
 
-_playbash_pkg_show() { printf '+ %s\n' "$*"; }
-
 _playbash_pkg_run() {
-  _playbash_pkg_show "$@"
+  _playbash_show "$@"
   "$@"
 }
 
@@ -30,7 +28,7 @@ _playbash_pkg_root() {
   if [ "$(id -u)" -eq 0 ]; then
     _playbash_pkg_run "$@"
   else
-    _playbash_pkg_show sudo "$@"
+    _playbash_show sudo "$@"
     # in command position, so an alias the caller set before sourcing applies
     sudo "$@"
   fi
@@ -100,7 +98,9 @@ playbash_pkg_upgrade() {
 _playbash_pkg_softwareupdate() {
   local out rc=0
   out=$(mktemp "${TMPDIR:-/tmp}/playbash-softwareupdate.XXXXXX") || return
-  _playbash_pkg_run softwareupdate -i -a 2>&1 | tee "$out" || rc=$?
+  # before the pipe, where stdout is still the terminal
+  _playbash_show softwareupdate -i -a
+  softwareupdate -i -a 2>&1 | tee "$out" || rc=$?
   if grep -qiE '(restart|reboot) (required|recommended|needed)' "$out"; then
     playbash_reboot "a macOS update waits for a restart"
   fi

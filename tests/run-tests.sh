@@ -205,7 +205,7 @@ run_playbook() {
   command rm -f "$work/steps.log" "$work/report.jsonl"
   local rc=0
   PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
-    PLAYBASH_REPORT="$work/report.jsonl" "$work/pb/$1" 2>/dev/null || rc=$?
+    PLAYBASH_REPORT="$work/report.jsonl" "$work/pb/$1" >/dev/null 2>&1 || rc=$?
   echo "$rc"
 }
 steps() { command paste -sd, "$work/steps.log" 2>/dev/null; }
@@ -453,7 +453,7 @@ chmod +x "$work/pb/playbash-ctrlc"
 press_at() {
   command rm -f "$work/steps.log" "$work/report.jsonl"
   PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" \
-    PLAYBASH_REPORT="$work/report.jsonl" python3 -c "$own_group" "$work/pb/playbash-ctrlc" 2>/dev/null &
+    PLAYBASH_REPORT="$work/report.jsonl" python3 -c "$own_group" "$work/pb/playbash-ctrlc" >/dev/null 2>&1 &
   local pid=$! step rc=0
   for step; do wait_step "$step" && kill -INT -- "-$pid"; done
   wait "$pid" || rc=$?
@@ -564,11 +564,11 @@ if [[ $(id -u) -ne 0 ]]; then
     test "$(logged)" = 'sudo apt autoremove -y|apt autoremove -y|sudo apt autoclean -y|apt autoclean -y'
   out=$(pkg 'playbash_pkg_upgrade apt')
   check 'without -y nothing answers its prompts' test "$(logged)" = 'sudo apt update|apt update|sudo apt upgrade|apt upgrade'
-  check 'and each command line is shown before it runs' has_line "$out" '+ sudo apt upgrade'
+  check 'and each command line is shown before it runs' has_line "$out" 'sudo apt upgrade'
   stub snap
   out=$(pkg 'playbash_pkg_upgrade snap' 'shopt -s expand_aliases; alias sudo=doas')
   check "a caller's alias for sudo applies" test "$(logged)" = 'doas snap refresh|snap refresh'
-  check 'and the line shown still says sudo' has_line "$out" '+ sudo snap refresh'
+  check 'and the line shown still says sudo' has_line "$out" 'sudo snap refresh'
   command rm -f "$pkgbin/snap"
 fi
 pkg 'playbash_pkg_upgrade brew -y' >/dev/null
@@ -593,6 +593,30 @@ else
   check 'exiting 0 is none' bash -c '! [[ -s $1 ]]' _ "$work/pkg.jsonl"
   command rm -f "$pkgbin/needs-restarting"
 fi
+# The wrapper gives its command a terminal, as on a host, and prints its pid first.
+python=$(command -v python3)
+in_color=$'\e[1;36m' plain=$'\e[0m'
+shown() {
+  env -u NO_COLOR -u PLAYBASH_NO_COLOR "${@:2}" PATH="$pkgbin" PLAYBASH_LIBS="$libs" \
+    PLAYBASH_REPORT="$work/pkg.jsonl" "$python" -u "$wrapper" bash -c 'set -e
+      source "$PLAYBASH_LIBS/playbash.sh"; source "$PLAYBASH_LIBS/playbash-pkg.sh"; '"$1" \
+    </dev/null 2>&1 | sed 1d | tr -d '\r'
+}
+brew_section='playbash_section tools playbash_pkg_upgrade brew -y'
+check 'a section prints its name, then its command lines' \
+  test "$(pkg "$brew_section")" = $'\ntools\nbrew update\nbrew upgrade -y'
+check 'in bold cyan on a terminal' test "$(shown "$brew_section")" = \
+  $'\n'"${in_color}tools$plain"$'\n'"${in_color}brew update$plain"$'\n'"${in_color}brew upgrade -y$plain"
+check 'and plain there with NO_COLOR' \
+  test "$(shown "$brew_section" NO_COLOR=)" = $'\ntools\nbrew update\nbrew upgrade -y'
+check 'or PLAYBASH_NO_COLOR' \
+  test "$(shown "$brew_section" PLAYBASH_NO_COLOR=1)" = $'\ntools\nbrew update\nbrew upgrade -y'
+check 'a command line whose output goes through a pipe keeps its color' \
+  test "$(stub softwareupdate 'echo none' && shown 'playbash_pkg_upgrade softwareupdate')" = \
+  "${in_color}softwareupdate -i -a$plain"$'\nnone'
+check 'an event shown by hand is plain with NO_COLOR too' \
+  test "$(shown 'unset PLAYBASH_REPORT; playbash_info hello' NO_COLOR=1)" = 'INFO   hello'
+command rm -f "$pkgbin/softwareupdate"
 example() {
   command rm -f "$pkglog" "$work/pkg.jsonl"
   PATH="$pkgbin" PLAYBASH_LIBS="$libs" PLAYBASH_REPORT="$work/pkg.jsonl" "$source_dir/examples/$1" >/dev/null 2>&1

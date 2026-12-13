@@ -110,6 +110,8 @@ fi
 playbash_section_report
 ```
 
+Each section prints its name as a heading, and one that fails leaves the rest running.
+
 A script that `playbash` doesn't run, such as a cron job or a maintenance command, sources the
 helper from the installed package: `. "$(playbash --libs)/playbash.sh"`.
 

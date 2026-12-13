@@ -56,7 +56,7 @@ playbash_reboot "kernel updated"
 playbash_section_report
 ```
 
-- `playbash_section NAME COMMAND [ARGS...]`: run a step in a subshell; a failure is recorded and the rest runs.
+- `playbash_section NAME COMMAND [ARGS...]`: print NAME as a heading and run a step in a subshell; a failure is recorded and the rest runs.
 - `playbash_section_report`: the playbook's last line; exits 1 if a section failed.
 - `playbash_info`, `playbash_warn`, `playbash_error` `MESSAGE [--target WHAT]`: events for the summary.
 - `playbash_action KIND MESSAGE`, `playbash_reboot MESSAGE`: something to do after the run.

@@ -17,12 +17,8 @@
 # one ever forks helper calls into background jobs with `&`, it must
 # serialize them itself.
 #
-# Note: this library deliberately does NOT depend on options.bash. The
-# pretty-print path only runs when $PLAYBASH_REPORT is unset, which is
-# the manual-debugging case where stderr is always a tty. options.bash's
-# main benefit (auto-strip when output is not a tty) does not apply.
-# Playbooks that source bootstrap.sh for their own needs can use
-# options.bash and this library side by side.
+# Note: this library deliberately does NOT depend on options.bash, whose
+# color files need bash 4; the few colors used here are written out below.
 
 : "${PLAYBASH_LIBS:=$HOME/.cache/playbash-staging}"
 : "${PLAYBASH_STEP:=}"
@@ -45,7 +41,21 @@ _playbash_on_int() {
 }
 trap _playbash_on_int INT
 
-if [ -t 2 ]; then
+# Whether descriptor $1 takes colors, by the rule src/render.js applies.
+_playbash_colors() {
+  [ -t "$1" ] && [ -z "${NO_COLOR+x}${PLAYBASH_NO_COLOR+x}" ]
+}
+
+# A section's heading, or a command line about to run.
+_playbash_show() {
+  if _playbash_colors 1; then
+    printf '\033[1;36m%s\033[0m\n' "$*"
+  else
+    printf '%s\n' "$*"
+  fi
+}
+
+if _playbash_colors 2; then
   _playbash_c_reset=$'\033[0m'
   _playbash_c_dim=$'\033[2m'
   _playbash_c_info=$'\033[36m'
@@ -158,9 +168,9 @@ playbash_step() {
 
 # Section runner with failure isolation.
 #
-# `playbash_section NAME CMD [ARGS...]` runs CMD (a function or any
-# executable) in a subshell so its `set -e` semantics fail-fast inside
-# without aborting the orchestrator. Failures append to
+# `playbash_section NAME CMD [ARGS...]` prints NAME as a heading, then runs
+# CMD (a function or any executable) in a subshell so its `set -e` semantics
+# fail-fast inside without aborting the orchestrator. Failures append to
 # `_PLAYBASH_FAILED_SECTIONS`; pass `playbash_section_report` as the
 # script's last command to print the summary and propagate non-zero exit
 # when any section failed.
@@ -188,6 +198,8 @@ playbash_section() {
   local prev_e=
   case $- in *e*) prev_e=1 ;; esac
   set +e
+  printf '\n'
+  _playbash_show "$name"
   ( set -e; "$@" )
   rc=$?
   [ -n "$prev_e" ] && set -e
