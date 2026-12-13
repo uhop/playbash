@@ -558,7 +558,8 @@ printf 'two\n' >"$xfer/dir/sub/g"
 head -c 3000000 /dev/urandom >"$xfer/big"
 chmod 600 "$xfer/f"
 long=$(printf 'x%.0s' {1..200})
-for i in {1..700}; do : >"$xfer/mute/$i$long"; done
+# not empty: a Mac's tar never opens an empty file
+for i in {1..700}; do echo x >"$xfer/mute/$i$long"; done
 chmod 000 "$xfer/mute"/*
 kinds=raw
 if command -v zstd >/dev/null; then kinds='raw zstd'; else printf '  skip no zstd here\n'; fi
