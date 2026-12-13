@@ -72,6 +72,49 @@ macOS, as the operator machine and as targets; Windows is out of scope.
 Before handing over a change, run `npm test` and `npm run lint`, on Node 22 as well as the latest
 Node when the change touches the runner.
 
+## Releasing
+
+This project follows the `/release-prep` checklist and adds one step after `npm publish`: the
+Homebrew formula. `Formula/playbash.rb` in
+[`uhop/homebrew-tap`](https://github.com/uhop/homebrew-tap) pins one npm tarball by `url` and
+`sha256`. Until both change, `brew install` and `brew upgrade` give the previous version with no
+warning.
+
+After the maintainer publishes `X.Y.Z`:
+
+1. Read the URL and the hash of the tarball on the registry. The registry can lag a publish by some
+   minutes: repeat until `npm view` prints the URL.
+
+   ```bash
+   npm view playbash@X.Y.Z dist.tarball
+   curl -fsSL "$(npm view playbash@X.Y.Z dist.tarball)" | shasum -a 256
+   ```
+
+2. In a checkout of the tap, set `url` and `sha256` in `Formula/playbash.rb` to those values.
+3. From the root of that checkout, test the formula through a throwaway tap. If playbash is already
+   installed through Homebrew, run `brew uninstall playbash` first and reinstall it afterward:
+   Homebrew refuses a copy from a second tap.
+
+   ```bash
+   brew tap-new uhop/scratch --no-git
+   cp Formula/playbash.rb "$(brew --repository uhop/scratch)/Formula/"
+   brew install --build-from-source uhop/scratch/playbash
+   brew test uhop/scratch/playbash
+   brew audit --strict --formula uhop/scratch/playbash
+   brew uninstall uhop/scratch/playbash
+   brew untap uhop/scratch
+   ```
+
+   Check that `brew install` reports `X.Y.Z`. The formula's own test takes the version from `url`,
+   so it also passes on a formula left at the old version.
+
+4. Leave the tap's change for the maintainer to commit and push. The release is complete when the
+   formula on GitHub names `X.Y.Z`:
+
+   ```bash
+   gh api repos/uhop/homebrew-tap/contents/Formula/playbash.rb --jq '.content|@base64d' | grep url
+   ```
+
 ## File layout
 
 - Command: `bin/playbash`
