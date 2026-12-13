@@ -342,12 +342,24 @@ export async function* tarFolder(localDir) {
   }
 }
 
-// The last stage of a pipeline: unpacks a tar stream into a folder here.
+// The last stage of a pipeline: unpacks a tar stream into a folder here. tar
+// stops at the archive's end mark, which the stream can outlast, and what is
+// left is read and dropped, so the stages before this one end normally.
 export const untarInto = localDir => async source => {
   const tar = spawnTar(['xf', '-', '-C', localDir], ['pipe', 'ignore', 'pipe']);
   const ended = ending(tar);
-  const sent = await settle(pipeline(source, tar.stdin));
-  if (sent && !READER_GONE.has(sent.err.code)) throw sent.err;
+  let reading = true;
+  const gone = new Promise(resolve => tar.stdin.once('close', resolve));
+  gone.then(() => (reading = false));
+  tar.stdin.on('error', () => (reading = false));
+  for await (const chunk of source) {
+    if (!reading) {
+      if ((await ended).code !== 0) break;
+    } else if (!tar.stdin.write(chunk)) {
+      await Promise.race([gone, new Promise(resolve => tar.stdin.once('drain', resolve))]);
+    }
+  }
+  tar.stdin.end();
   const end = await ended;
   if (end.code !== 0) throw new Error(failureText(end));
 };

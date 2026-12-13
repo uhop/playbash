@@ -614,6 +614,11 @@ printf 'mine\n' >"$xfer/kept"
 cut_put() { PATH="$work/cutbin:$PATH" time_limit "$HOME/.local/bin/playbash" put -N inst "$xfer/big" "$xfer/kept" 2>|"$work/stderr"; }
 check 'put of a file cut short on the way fails' fails cut_put
 check 'and leaves the file that was there' test "$(<"$xfer/kept")" = mine
+mkdir -p "$work/padbin"
+sed 's|exec sh -c "$1"|sh -c "$1"; case $1 in *"tar cf"*) head -c 3000000 /dev/zero ;; esac|' "$work/hostbin/ssh" >|"$work/padbin/ssh"
+chmod +x "$work/padbin/ssh"
+(export PATH="$work/padbin:$PATH" && "$HOME/.local/bin/playbash" get -N inst "$xfer/dir" "$xfer/padded" 2>|"$work/stderr") || true
+check 'a tar stream with more after its end mark is a whole folder' said '✓ inst get'
 command rm -f "$caps/a.json"
 playbash put -N a "$xfer/f" "$xfer/never" >/dev/null || true
 mkdir -p "$work/rudebin"
