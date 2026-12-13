@@ -543,6 +543,28 @@ check 'a pinned host keeps the screen while another prints' \
   test "$(focus "board.pinFocus('a', 3000); now = 2700; board.hostChunk('b', 'y\n'); console.log(board.focusName)")" = a
 check 'until the pin runs out' \
   test "$(focus "board.pinFocus('a', 3000); now = 5100; board.hostChunk('b', 'y\n'); console.log(board.focusName)")" = b
+check 'the board says how long a host has been quiet' \
+  test "$(focus "now = 47000; console.log(board.slotRow(board.byName.get('b')))")" = '· b running 46s · quiet 45s'
+check 'once it is worth saying' \
+  test "$(focus "now = 12000; console.log(board.slotRow(board.byName.get('b')))")" = '· b running 11s'
+rectangle() {
+  node --input-type=module -e "
+    import {showOn} from '$src/output.js';
+    import {Rectangle} from '$src/render.js';
+    let now = 1000, drawn = '';
+    Date.now = () => now;
+    showOn({isTTY: true, columns: 40, write: text => (drawn = text, true)});
+    const rect = new Rectangle(2);
+    rect.start();
+    rect.feed('working\nContinue? ');
+    now = 61000;
+    rect.redraw();
+    console.log(drawn.replace(/\x1b\[[0-9;]*[A-Za-z]|\r/g, '').trimEnd());
+    rect.finish();
+  " 2>|"$work/stderr"
+}
+check 'so does the view of one host, beside an unfinished line' \
+  test "$(rectangle)" = $'working\nContinue? · quiet 60s'
 
 inventory '{"all": ["a"]}'
 cp "$work/pb/playbash-ctrlc" "$HOME/.local/bin/playbash-ctrlc"
@@ -659,6 +681,15 @@ check 'and from this machine' test "$(slow_direct run @self bulk | tr -d ' ')" -
 book calm 'trap "exit 0" TERM; sleep 20 & wait'
 check 'a run stopped for silence fails, whatever its playbook exits with' \
   fails env PLAYBASH_STDIN_WATCH_TIMEOUT=1 "$HOME/.local/bin/playbash" run @self calm
+# The runner's clock and intervals go 60 times faster, so 3 s of silence are 3 minutes to it.
+printf '%s\n' 'const t0 = Date.now(), now = Date.now, every = setInterval;' \
+  'Date.now = () => t0 + (now() - t0) * 60;' \
+  'globalThis.setInterval = (f, ms, ...rest) => every(f, ms / 60, ...rest);' >"$work/fast.mjs"
+book mute 'echo start; sleep 3; echo end'
+fast() { NODE_OPTIONS="--import file://$work/fast.mjs" kept "$HOME/.local/bin/playbash" run @self mute; }
+check 'minutes of silence stop nothing by themselves' has_line "$(fast || true)" 'end'
+PLAYBASH_STDIN_WATCH_TIMEOUT=2m kept "$HOME/.local/bin/playbash" run @self mute >/dev/null || true
+check 'a limit that is no number is refused' said 'PLAYBASH_STDIN_WATCH_TIMEOUT must be a whole number of seconds'
 book bit 'echo it ran'
 on_hosts run bare bit >/dev/null || true
 chmod -x "$HOSTS_DIR/bare/.cache/playbash-staging/playbash-bit"
@@ -688,7 +719,7 @@ ticks=$(wc -l <"$HOSTS_DIR/inst/ticks")
 sleep 0.5
 check 'a reader that leaves ends the run' test "$(wc -l <"$HOSTS_DIR/inst/ticks")" = "$ticks"
 check 'and says so, with no crash' bash -c 'grep -q "SIGPIPE" "$1" && ! grep -q "node:" "$1"' _ "$work/stderr"
-command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,bit,news,chatty}
+command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,mute,bit,news,chatty}
 
 printf '=== package-manager steps ===\n'
 # Stub managers and a stub sudo log each command line; PATH holds them and the

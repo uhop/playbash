@@ -3,6 +3,14 @@
 
 import {COLOR, LastLines, display, show, truncateToWidth} from './output.js';
 
+// How long a host has printed nothing, once that is worth saying: it may be
+// working, or wait for a server or for an answer, which the operator can tell.
+const QUIET_MS = 30000;
+function quiet(since) {
+  const ms = Date.now() - since;
+  return ms < QUIET_MS ? '' : `· quiet ${Math.floor(ms / 1000)}s`;
+}
+
 // --- Rectangle (single-host live view) ---
 
 export class Rectangle {
@@ -10,12 +18,16 @@ export class Rectangle {
     this.height = height;
     this.lines = new LastLines(height);
     this.active = display.isTTY && height > 0;
+    this.lastActivityAt = Date.now();
+    this.timer = null;
   }
   start() {
     if (!this.active) return;
     show('\n'.repeat(this.height));
+    this.timer = setInterval(() => quiet(this.lastActivityAt) && this.redraw(), 1000);
   }
   feed(text) {
+    this.lastActivityAt = Date.now();
     this.lines.feed(text);
     this.redraw();
   }
@@ -27,12 +39,15 @@ export class Rectangle {
       const line = this.lines.committed[i] || '';
       out += '\r\x1b[2K' + truncateToWidth(line, width) + '\n';
     }
-    out += '\r\x1b[2K' + truncateToWidth(this.lines.current, width) + '\n';
+    const still = quiet(this.lastActivityAt);
+    const current = truncateToWidth(this.lines.current, width - still.length);
+    out += `\r\x1b[2K${current}${COLOR.orange}${still}${COLOR.reset}\n`;
     // The terminal echoes a Ctrl-C as ^C on the line under the rectangle.
     out += '\r\x1b[2K';
     show(out);
   }
   finish() {
+    clearInterval(this.timer);
     if (!this.active) return;
     let out = `\x1b[${this.height}A`;
     for (let i = 0; i < this.height; i++) out += '\r\x1b[2K\n';
@@ -242,7 +257,9 @@ export class StatusBoard {
       tail = `${COLOR.bold}${COLOR.red}${slot.statusWord}${COLOR.reset} ${COLOR.dim}in ${(slot.elapsedMs / 1000).toFixed(1)}s${COLOR.reset}`;
     } else if (slot.state === 'running') {
       const sec = ((Date.now() - slot.startedAt) / 1000).toFixed(0);
+      const still = quiet(slot.lastActivityAt);
       tail = `${COLOR.dim}running ${sec}s${COLOR.reset}`;
+      if (still) tail += ` ${COLOR.orange}${still}${COLOR.reset}`;
     } else {
       tail = `${COLOR.dim}pending${COLOR.reset}`;
     }

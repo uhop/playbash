@@ -490,17 +490,22 @@ Some commands (notably `chezmoi update` when it needs to install system packages
 into a `sudo` password prompt. More generally, _any_ prompt for stdin is a problem under playbash:
 the playbook has no tty for the user and would just hang.
 
-The detection is regex-based, on a sliding window of recent output, plus an idle-output watchdog as
-a backstop:
+The detection is regex-based, on a sliding window of recent output. Silence is shown, and stops a
+host only when the operator sets a limit:
 
 - **Regex match.** A sliding 4 KB window of the captured output is checked for known prompt patterns
   (`[sudo] password for`, `Password:` at end of line, `doas (...) password:`, `Sorry, try again`,
   `sudo: a terminal is required`, ...). Strong signal, fires immediately, very low false-positive
   risk because the patterns are specific. `LC_ALL=C` is forced on the remote side so prompts are
   predictable.
-- **Idle-output watchdog.** No chunks received for N seconds while the child is still alive. Default
-  90s — generous enough that apt downloads and brew from-source compiles don't trip it.
-  `PLAYBASH_STDIN_WATCH_TIMEOUT=0` disables; any positive integer overrides the default.
+- **Silence.** The live views say how long a host has printed nothing, from 30 seconds on:
+  `running 412s · quiet 95s` on the board, `· quiet 95s` beside the last line of a single host. The
+  operator can tell a silent backup from a stalled server or a prompt the patterns don't know, and
+  one Ctrl-C interrupts that section. `PLAYBASH_STDIN_WATCH_TIMEOUT=N` stops a host after N silent
+  seconds, for a run nobody watches. Until 4.0.0 every host was stopped after 90, which no user
+  document said and which killed commands that are silent by design, such as `rsync -a`. The limit
+  dates from before the single Ctrl-C, and Eugene suspects it was there for GitHub's and Ubuntu's
+  servers, which stall regularly (ruled 2026-12-13).
 
 On detection: SIGTERM the entire process group, then SIGKILL after a 5-second grace period. The
 host's status word becomes either `needs sudo` (regex matched) or `stuck (idle)` (threshold

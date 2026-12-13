@@ -9,7 +9,7 @@
 //     section; a second within 2 s, and SIGTERM/SIGHUP, cancel everything.
 //   - probeConnectivity: parallel preflight ssh ping for offline detection.
 //   - buildRemoteCommand / buildExecCommand: ssh command line builders.
-//   - The stuck-on-input detector (regex over recent output + idle watchdog).
+//   - The stuck-on-input detector (regex over recent output, a limit on silence).
 //   - runHost: spawn one playbook child, tee its output to a log, fetch
 //     and parse the sidecar after exit.
 //   - runHostSingle: single-host wrapper around runHost with a Rectangle.
@@ -405,30 +405,10 @@ function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
 
 // --- Interactive input detection ---
 //
-// A playbook can hang waiting for input it can't get — most commonly a
-// `sudo` password prompt from `chezmoi update` when it needs to install
-// a system package. We don't have stdin connected to the remote (and
-// don't want to), so the prompt would just sit there forever.
-//
-// We detect two signals from the captured output stream:
-//
-//   1. Regex match on a sliding window of recent output. Strong signal,
-//      fires immediately, very low false-positive risk because the
-//      patterns are specific to known prompts.
-//   2. Idle threshold — no chunks received for N seconds while the
-//      child is still alive. Weak signal, generous default (90s) to
-//      avoid killing legitimate slow operations like apt downloads.
-//
-// On detection: SIGTERM the child, then SIGKILL after a short grace
-// period if it hasn't exited. For ssh-backed hosts the remote wrapper is
-// also killed via a fresh channel (its TERM handler killpgs the bash
-// subtree) — otherwise ControlMaster keeps the remote subtree alive as an
-// orphan needing a manual `pkill -f playbash` on the target. Playbook
-// steps are idempotent by contract, so post-kill re-runs need no cleanup.
-// The host's status word becomes either `needs sudo` (regex matched) or
-// `stuck (idle)` (threshold tripped).
-// In the summary the host shows as a failure (✗), but with the distinct
-// status word so the user can tell it apart from a real non-zero exit.
+// A playbook can wait for input it can't get, most commonly a sudo password.
+// A known prompt in its recent output stops the host with a status word of its
+// own, and so does silence past PLAYBASH_STDIN_WATCH_TIMEOUT, when that is set.
+// Playbook steps are idempotent by contract, so a stopped run needs no cleanup.
 
 // Patterns indicating the playbook is hung waiting for input it can't get.
 //   - `[sudo] password for X:` — generic Linux sudo
@@ -445,15 +425,12 @@ const STDIN_RECENT_BUF_MAX = 4096; // bytes of sliding window for regex
 const STDIN_KILL_GRACE_MS = 5000; // SIGTERM → SIGKILL grace period
 const TAIL_MAX_LINES = 3; // last N non-blank lines kept for failure context
 
-// Idle threshold in seconds. 0 disables the idle check (regex stays
-// active). Default 90s — generous enough that apt downloads and brew
-// from-source compiles don't trip it, while still catching real hangs.
-function stdinWatchTimeoutMs() {
-  const raw = process.env.PLAYBASH_STDIN_WATCH_TIMEOUT;
-  if (raw === undefined) return 90 * 1000;
-  const n = parseInt(raw, 10);
-  if (!Number.isFinite(n) || n < 0) return 90 * 1000;
-  return n * 1000;
+// Seconds of silence that stop a host; none unless set, since a backup or a
+// build can be silent for any time. The live views show the silence.
+function silenceLimitMs() {
+  const raw = process.env.PLAYBASH_STDIN_WATCH_TIMEOUT || '0';
+  if (!/^\d+$/.test(raw)) die('PLAYBASH_STDIN_WATCH_TIMEOUT must be a whole number of seconds');
+  return raw * 1000;
 }
 
 // --- runHost: spawn + capture + sidecar fetch ---
@@ -488,7 +465,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   let paused = false; // while our own reader is behind
   let idleTimer = null;
   let killTimer = null;
-  const idleTimeoutMs = stdinWatchTimeoutMs();
+  const idleTimeoutMs = silenceLimitMs();
 
   // The last non-blank lines of both streams, shown when the run fails.
   const tail = [];
@@ -567,10 +544,6 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         return {kind: 'host'};
       });
 
-      // Idle watchdog. Only armed when the user hasn't disabled it via
-      // PLAYBASH_STDIN_WATCH_TIMEOUT=0. Polls at half the threshold,
-      // capped at 5s, floored at 1s — so a 90s threshold polls every
-      // 5s, a 2s test threshold polls every 1s.
       if (idleTimeoutMs > 0) {
         const pollMs = Math.max(1000, Math.min(5000, Math.floor(idleTimeoutMs / 2)));
         idleTimer = setInterval(() => {
