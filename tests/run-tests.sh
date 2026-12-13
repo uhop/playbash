@@ -163,6 +163,7 @@ playbash put @self "$work/src" "$work/out/put-dir" >/dev/null || true
 check 'and a directory' cmp -s "$work/src/sub/g.txt" "$work/out/put-dir/sub/g.txt"
 playbash get @self "$work/src/f.txt" "$work/out/got.txt" >/dev/null || true
 check 'get from @self reads the file' cmp -s "$work/src/f.txt" "$work/out/got.txt"
+check 'with its mode too' test "$(mode_of "$work/out/got.txt")" = -rw-r-----
 playbash get @self "$work/src" "$work/out/got-dir" >/dev/null || true
 check 'and a directory' cmp -s "$work/src/sub/g.txt" "$work/out/got-dir/sub/g.txt"
 check 'none of it went over ssh' no_ssh
@@ -397,6 +398,18 @@ if zsh_bin=$(command -v zsh); then
   out=$(on_zsh_hosts exec zbare -- echo exec-ran || true)
   check 'and stages a lost wrapper again' matches "$out" 'exec-ran'
   check 'leaving no temporary file' bash -c '! find "$1" -name ".*" -type f | grep -q .' _ "$HOSTS_DIR/zbare/.cache/playbash-staging"
+  for z in false "$(command -v zstd >/dev/null && echo true || echo false)"; do
+    mkdir -p "$HOME/.cache/playbash/capabilities" "$work/z$z"
+    printf '{"zstd": %s}\n' "$z" >|"$HOME/.cache/playbash/capabilities/zbare.json"
+    on_zsh_hosts put zbare "$work/src" "~/a tree" || true
+    on_zsh_hosts get zbare "~/a tree" "$work/z$z/tree" || true
+    check "a folder goes there and back, zstd $z" cmp -s "$work/src/sub/g.txt" "$work/z$z/tree/sub/g.txt"
+    on_zsh_hosts put zbare "$work/src/f.txt" "~/it's one" || true
+    on_zsh_hosts get zbare "~/it's one" "$work/z$z/f" || true
+    check 'and a file' cmp -s "$work/src/f.txt" "$work/z$z/f"
+    check 'with its mode' test "$(mode_of "$work/z$z/f")" = -rw-r-----
+    check 'and one that is not there fails' fails on_zsh_hosts get zbare "~/none" "$work/z$z/none"
+  done
 else
   printf '  skip zsh is not installed\n'
 fi
@@ -534,6 +547,82 @@ wait "$runner_pid" || rc=$?
 check 'without a terminal one press cancels the run' test "$rc" = 130
 check 'and says so' said 'SIGINT received, terminating 1 local child(ren)'
 check 'no later section ran' test "$(steps)" = one
+
+printf '=== put and get on a host, with zstd there and without ===\n'
+inventory '{"inst": "inst", "bare": "bare", "pair": ["inst", "bare"], "a": "a"}'
+caps="$HOME/.cache/playbash/capabilities"
+xfer="$work/xfer"
+mkdir -p "$caps" "$xfer/dir/sub" "$xfer/mute"
+printf 'one\n' >"$xfer/f"
+printf 'two\n' >"$xfer/dir/sub/g"
+head -c 3000000 /dev/urandom >"$xfer/big"
+chmod 600 "$xfer/f"
+long=$(printf 'x%.0s' {1..200})
+for i in {1..700}; do : >"$xfer/mute/$i$long"; done
+chmod 000 "$xfer/mute"/*
+kinds=raw
+if command -v zstd >/dev/null; then kinds='raw zstd'; else printf '  skip no zstd here\n'; fi
+for kind in $kinds; do
+  for h in inst bare; do
+    printf '{"zstd": %s}\n' "$([[ $kind == zstd ]] && echo true || echo false)" >|"$caps/$h.json"
+  done
+  to="$xfer/$kind"
+  mkdir -p "$to/folder"
+  check "$kind: put writes the file" on_hosts put inst "$xfer/f" "$to/f"
+  check 'with its content' cmp -s "$xfer/f" "$to/f"
+  check 'and its mode' test "$(mode_of "$to/f")" = -rw-------
+  on_hosts get inst "$xfer/f" "$to/got" || true
+  check 'get reads it' cmp -s "$xfer/f" "$to/got"
+  check 'with its mode' test "$(mode_of "$to/got")" = -rw-------
+  printf 'mine\n' >"$to/kept"
+  check 'get of a file the host lacks fails' fails on_hosts get inst "$xfer/none" "$to/kept"
+  check 'says why' said 'No such file'
+  check 'and leaves the local file alone' test "$(<"$to/kept")" = mine
+  printf 'x\n' >"$to/suid"
+  chmod 4755 "$to/suid"
+  on_hosts get inst "$to/suid" "$to/suid-got" || true
+  check 'a setuid bit stays on the host' test "$(mode_of "$to/suid-got")" = -rwxr-xr-x
+  check 'get onto a folder fails' fails on_hosts get inst "$xfer/f" "$to/folder"
+  check 'put onto a folder fails' fails on_hosts put inst "$xfer/f" "$to/folder"
+  check 'and leaves nothing in it' test -z "$(command ls -A "$to/folder")"
+  on_hosts put inst <(printf 'made\n') "$to/made" || true
+  check 'put reads a pipe' test "$(cat "$to/made" 2>/dev/null)" = made
+  on_hosts put pair <(printf 'made\n') "$to/made-{host}" || true
+  check 'once for every host' test "$(cat "$to"/made-* 2>/dev/null)" = $'made\nmade'
+  check 'put of a file the host refuses fails' fails on_hosts put inst "$xfer/big" /dev/null/no/big
+  check 'with a reason, not a crash' not_said 'Unhandled'
+  check 'a folder goes there' on_hosts put inst "$xfer/dir" "$to/dir"
+  check 'whole' cmp -s "$xfer/dir/sub/g" "$to/dir/sub/g"
+  check 'and comes back' on_hosts get inst "$xfer/dir" "$to/dir-got"
+  check 'the same' cmp -s "$xfer/dir/sub/g" "$to/dir-got/sub/g"
+  if [[ $(id -u) -ne 0 ]]; then
+    rc=0
+    on_hosts put inst "$xfer/mute" "$to/mute" || rc=$?
+    check 'put of a folder tar cannot read ends with a failure' test "$rc" = 1
+    check 'in its words' said 'Permission denied'
+    check 'and so does get' fails on_hosts get inst "$xfer/mute" "$to/mute-got"
+    check 'in them too' said 'Permission denied'
+  fi
+  check 'no temporary file is left' test -z "$(find "$xfer" -name '.playbash-*')"
+done
+mkdir -p "$work/cutbin"
+sed 's|HOME=.*|head -c 1000 \| &|; s|exec sh|sh|' "$work/hostbin/ssh" >|"$work/cutbin/ssh"
+chmod +x "$work/cutbin/ssh"
+printf '{"zstd": false}\n' >|"$caps/inst.json"
+printf 'mine\n' >"$xfer/kept"
+cut_put() { PATH="$work/cutbin:$PATH" time_limit "$HOME/.local/bin/playbash" put -N inst "$xfer/big" "$xfer/kept" 2>|"$work/stderr"; }
+check 'put of a file cut short on the way fails' fails cut_put
+check 'and leaves the file that was there' test "$(<"$xfer/kept")" = mine
+command rm -f "$caps/a.json"
+playbash put -N a "$xfer/f" "$xfer/never" >/dev/null || true
+mkdir -p "$work/rudebin"
+printf '%s\n' '#!/bin/sh' 'printf "\033]0;owned\007\033[31mno entry\033[0m\n" >&2' 'exit 1' >|"$work/rudebin/ssh"
+chmod +x "$work/rudebin/ssh"
+(export PATH="$work/rudebin:$PATH" && "$HOME/.local/bin/playbash" get -N inst /x "$xfer/y" 2>|"$work/stderr") || true
+check "a host's error is shown without its escapes" bash -c \
+  'grep -q "no entry" "$1" && ! grep -q "$(printf "\033")" "$1"' _ "$work/stderr"
+check 'a host that cannot be asked is not recorded as having no zstd' bash -c '! [[ -e $1 ]]' _ "$caps/a.json"
+chmod -R u+rwX "$xfer"
 
 printf '=== package-manager steps ===\n'
 # Stub managers and a stub sudo log each command line; PATH holds them and the

@@ -20,10 +20,13 @@ import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'no
 import {homedir} from 'node:os';
 import {basename as pathBasename, join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {createZstdCompress, createZstdDecompress} from 'node:zlib';
+import {pipeline} from 'node:stream/promises';
+import {promisify} from 'node:util';
+import {createZstdCompress, zstdCompress} from 'node:zlib';
 
 import {HELPER_LIB, PKG_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
+import {sanitizeForRect, stripAnsi} from './render.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
@@ -45,10 +48,12 @@ const RESERVED_DIR_NAMES = new Set(LIB_FILES.map(f => f.name));
 
 // --- ssh helpers ---
 
-// Run a command on a remote host via ssh with BatchMode=yes.
-// Returns {code, stdout, stderr}. Options:
-//   input — Buffer/string piped to stdin (default: no stdin)
-//   raw   — return stdout as a Buffer instead of a string (for binary data)
+// Run a command on a remote host via ssh with BatchMode=yes. Resolves
+// {code, stdout, stderr}. Options:
+//   head   — Buffer or string for stdin, before `input`
+//   input  — stream stages that end in the command's stdin
+//   output — stream stages its stdout goes to; `stdout` is then empty
+// Rejects when a stage fails here: a local file, a local tar, a full disk.
 //
 // Detached: a single Ctrl-C interrupts one host, and the terminal sends it
 // to the runner's whole process group, so an ssh left in that group
@@ -66,28 +71,67 @@ export function localRun(cmd, options) {
   return runChild('sh', ['-c', cmd], options);
 }
 
-function runChild(command, args, {input, raw, detached = false} = {}) {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(command, args, {
-      stdio: [input != null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      detached
-    });
-    // Registered so that cancelling everything kills it, detached or not.
-    registerChild(proc);
-    const chunks = [];
-    let stderr = '';
-    proc.stdout.on('data', c => chunks.push(c));
-    proc.stderr.on('data', c => (stderr += c));
-    proc.on('error', reject);
-    proc.on('close', code => {
-      const buf = Buffer.concat(chunks);
-      resolve({code, stdout: raw ? buf : buf.toString(), stderr});
-    });
-    if (input != null) {
-      proc.stdin.write(input);
-      proc.stdin.end();
-    }
+async function runChild(command, args, {head, input, output, detached = false} = {}) {
+  const proc = spawn(command, args, {
+    stdio: [head != null || input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    detached
   });
+  // Registered so that cancelling everything kills it, detached or not.
+  registerChild(proc);
+  const ended = ending(proc);
+
+  const chunks = [];
+  let fed = null;
+  let taken = null;
+  if (output) taken = settle(pipeline(proc.stdout, ...output), () => !proc.stdout.readableEnded);
+  else proc.stdout.on('data', c => chunks.push(c));
+  if (proc.stdin) {
+    proc.stdin.on('error', () => {}); // a command that stopped reading says why itself
+    if (head != null) proc.stdin.write(head);
+    if (input) fed = settle(pipeline(...input, proc.stdin));
+    else proc.stdin.end();
+  }
+
+  const {code, stderr} = await ended;
+  const sent = await fed;
+  if (sent && !READER_GONE.has(sent.err.code)) throw sent.err;
+  const got = await taken;
+  // A command that failed explains an output that ended too soon.
+  if (got && (got.early || code === 0)) throw got.err;
+  return {code, stdout: Buffer.concat(chunks).toString(), stderr};
+}
+
+const READER_GONE = new Set(['EPIPE', 'ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE']);
+
+// null when the pipeline finished, else its error and whether `isEarly` held then.
+const settle = (flow, isEarly) =>
+  flow.then(
+    () => null,
+    err => ({err, early: isEarly?.()})
+  );
+
+const STDERR_MAX = 65536;
+
+// How a child ends: {code, stderr}. Reads stderr as it comes, since a child
+// whose pipe is full stops, and keeps its first STDERR_MAX characters.
+function ending(proc) {
+  let stderr = '';
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', c => (stderr += c.slice(0, STDERR_MAX - stderr.length)));
+  const ended = new Promise((resolve, reject) => {
+    proc.on('error', reject);
+    proc.on('close', code => resolve({code, stderr: stderr.trim()}));
+  });
+  ended.catch(() => {}); // a caller that failed first never awaits it
+  return ended;
+}
+
+// A failed command in its own words: the first lines, with no escapes, since a
+// host's text goes to the operator's terminal.
+export function failureText({code, stderr}) {
+  if (!stderr) return code === null ? 'ended by a signal' : `exit ${code}`;
+  const lines = stripAnsi(sanitizeForRect(stderr)).split(/\r?\n/);
+  return (lines.length > 10 ? [...lines.slice(0, 9), '…'] : lines).join('\n');
 }
 
 function fileSha(content) {
@@ -133,15 +177,9 @@ function receiveCommand(qName, compress, executable) {
 async function stageWrapper(address, hostName) {
   const content = readFileSync(PTY_WRAPPER);
   const compress = await hostHasZstd(address, hostName);
-  const body = compress ? await compressBuffer(content) : content;
-  const r = await sshRun(address, receiveCommand('playbash-wrap.py', compress, true), {
-    input: body
-  });
-  if (r.code !== 0) {
-    throw new Error(
-      `failed to stage wrapper on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`
-    );
-  }
+  const head = compress ? await compressBuffer(content) : content;
+  const r = await sshRun(address, receiveCommand('playbash-wrap.py', compress, true), {head});
+  if (r.code !== 0) throw new Error(`failed to stage wrapper on ${hostName}: ${failureText(r)}`);
 }
 
 // Probe the remote staging dir for existing files and their SHA-256 hashes.
@@ -195,14 +233,14 @@ async function uploadStagedFiles(address, hostName, files) {
   const stageOne = async ({name, content, executable}) => {
     // `name` may be pathBasename(customLocalPath) for single-file custom
     // playbooks and can contain spaces/quotes/metacharacters — quote it.
-    const body = compress ? await compressBuffer(content) : content;
-    return sshRun(address, receiveCommand(shellQuote(name), compress, executable), {input: body});
+    const head = compress ? await compressBuffer(content) : content;
+    return sshRun(address, receiveCommand(shellQuote(name), compress, executable), {head});
   };
   const results = await Promise.all(needed.map(stageOne));
   for (let i = 0; i < results.length; i++) {
     if (results[i].code !== 0) {
       throw new Error(
-        `failed to stage ${needed[i].name} on ${hostName}: ${results[i].stderr.trim() || `exit ${results[i].code}`}`
+        `failed to stage ${needed[i].name} on ${hostName}: ${failureText(results[i])}`
       );
     }
   }
@@ -267,116 +305,54 @@ export async function stagePlaybookDir(address, hostName, localDir) {
   // when both ends support it — typical playbook trees are shell scripts, so
   // compression cuts bytes 3-5× at a CPU cost smaller than LAN transfer time.
   const compress = await hostHasZstd(address, hostName);
-  const tarBuf = await tarDirToBuffer(localDir, compress);
 
   const remoteDir = `${STAGING_DIR}/${dirName}`;
   const extractCmd = compress ? `zstd -d | tar xf - -C ${remoteDir}` : `tar xf - -C ${remoteDir}`;
   const cmd =
     `mkdir -p ${STAGING_DIR} && rm -rf ${remoteDir} && ` + `mkdir -p ${remoteDir} && ${extractCmd}`;
-  const r = await sshRun(address, cmd, {input: tarBuf});
+  const r = await sshRun(address, cmd, {
+    input: [tarFolder(localDir), ...(compress ? [createZstdCompress()] : [])]
+  });
   if (r.code !== 0) {
-    throw new Error(
-      `failed to stage directory ${localDir} on ${hostName}: ${r.stderr.trim() || `exit ${r.code}`}`
-    );
+    throw new Error(`failed to stage directory ${localDir} on ${hostName}: ${failureText(r)}`);
   }
 
   return `${dirName}/main.sh`;
 }
 
-// Spawn `tar cf - -C <dir> .` and collect stdout into a Buffer, optionally
-// piping through Node's native zstd compressor. Exported so transfer.js
-// uses the same plumbing for put-directory.
-//
-// Node's `zlib.createZstdCompress` defaults to compression level 3 — the
-// sweet spot for LAN transfers (~500 MB/s encode on modern CPUs, typical
-// ratio 3-5× on text). No params override needed.
-//
-// Resolution waits for both tar exit AND the stream end, so a truncated
-// archive (tar non-zero exit) surfaces as a reject even if the compressed
-// prefix was already emitted to the collector.
-export function tarDirToBuffer(localDir, compress) {
-  return new Promise((resolve, reject) => {
-    const tar = spawn('tar', ['cf', '-', '-C', localDir, '.'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true // out of reach of a single Ctrl-C, as in runChild
-    });
-    tar.on('error', reject);
+// --- tar and zstd on this machine ---
 
-    const source = compress ? tar.stdout.pipe(createZstdCompress()) : tar.stdout;
-    source.on('error', reject);
-
-    const chunks = [];
-    source.on('data', c => chunks.push(c));
-
-    let tarCode = null,
-      ended = false;
-    const maybeSettle = () => {
-      if (tarCode === null || !ended) return;
-      if (tarCode !== 0) reject(new Error(`tar exit ${tarCode}`));
-      else resolve(Buffer.concat(chunks));
-    };
-    tar.on('close', code => {
-      tarCode = code;
-      maybeSettle();
-    });
-    source.on('end', () => {
-      ended = true;
-      maybeSettle();
-    });
-  });
+// Both run detached, out of reach of a single Ctrl-C, as in runChild.
+function spawnTar(args, stdio) {
+  const tar = spawn('tar', args, {stdio, detached: true});
+  registerChild(tar);
+  return tar;
 }
 
-// Buffer-in, compressed-buffer-out. Used by single-file `put` and every
-// `uploadStagedFiles` / `stageWrapper` send path whenever the remote has
-// zstd. Overhead on incompressible content is ~1-2% (frame header + random
-// block framing); accepted as the cost of the simpler "always compress"
-// policy for single-file transfers.
-export function compressBuffer(data) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    const z = createZstdCompress();
-    z.on('data', c => chunks.push(c));
-    z.on('end', () => resolve(Buffer.concat(chunks)));
-    z.on('error', reject);
-    z.end(data);
-  });
+// A folder as a tar stream, the first stage of a pipeline. Dotfiles included.
+export async function* tarFolder(localDir) {
+  const tar = spawnTar(['cf', '-', '-C', localDir, '.'], ['ignore', 'pipe', 'pipe']);
+  const ended = ending(tar);
+  try {
+    yield* tar.stdout;
+    const end = await ended;
+    if (end.code !== 0) throw new Error(failureText(end));
+  } finally {
+    tar.kill();
+  }
 }
 
-// Inverse of compressBuffer. Used by single-file `get`.
-export function decompressBuffer(data) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    const z = createZstdDecompress();
-    z.on('data', c => chunks.push(c));
-    z.on('end', () => resolve(Buffer.concat(chunks)));
-    z.on('error', reject);
-    z.end(data);
-  });
-}
+// The last stage of a pipeline: unpacks a tar stream into a folder here.
+export const untarInto = localDir => async source => {
+  const tar = spawnTar(['xf', '-', '-C', localDir], ['pipe', 'ignore', 'pipe']);
+  const ended = ending(tar);
+  const sent = await settle(pipeline(source, tar.stdin));
+  if (sent && !READER_GONE.has(sent.err.code)) throw sent.err;
+  const end = await ended;
+  if (end.code !== 0) throw new Error(failureText(end));
+};
 
-// Inverse of tarDirToBuffer: write `data` into a `tar xf - -C <localPath>`
-// process, optionally decoding with Node's native zstd decompressor first.
-// Used by transfer.js for get-directory.
-export function extractTarFromBuffer(data, localPath, decompress) {
-  return new Promise((resolve, reject) => {
-    const tar = spawn('tar', ['xf', '-', '-C', localPath], {
-      stdio: ['pipe', 'ignore', 'pipe']
-    });
-    tar.on('error', reject);
-    tar.on('close', code =>
-      code === 0 ? resolve() : reject(new Error(`tar extract exit ${code}`))
-    );
-
-    if (decompress) {
-      const dec = createZstdDecompress();
-      dec.on('error', reject);
-      dec.pipe(tar.stdin);
-      dec.end(data);
-    } else {
-      tar.stdin.end(data);
-    }
-  });
-}
+const compressBuffer = promisify(zstdCompress);
 
 // --- public API ---
 

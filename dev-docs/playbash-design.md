@@ -420,9 +420,26 @@ The ssh master is left to `ControlPersist`.
 Every command line the runner sends runs under the target user's login shell, zsh on a stock Mac and
 usually bash on Linux, so the lines stay within what POSIX `sh` and zsh both read: no globs (zsh's
 no-match error stops a command, which is why doctor's listing goes through `sh -c`) and no reliance
-on word splitting. `tests/run-tests.sh` sends the run, push, `exec`, staging, and sidecar lines to a
-fake host running `sh`, and to one running zsh when zsh is installed; `put` and `get` it runs on
-`@self` only.
+on word splitting. `tests/run-tests.sh` sends the run, push, `exec`, staging, sidecar, `put`, and
+`get` lines to a fake host running `sh`, and to one running zsh when zsh is installed, the transfers
+with zstd and without.
+
+### Transfers
+
+`put` and `get` stream, so a file's size never matters to memory. A file arrives under a temporary
+name beside its target, mode 0600, and is renamed once it is whole and has its mode: on a host after
+`wc -c` agrees with the size sent, since a cut connection ends `cat` with status 0. So a transfer
+that fails or is cancelled leaves the file that was there. Three rules come from defects the
+2026-12-13 audit found:
+
+- **No pipe hides a status.** `cat FILE | zstd` exits 0 when the file isn't there, and `get` then
+  wrote an empty file over the local one. A file is zstd's own stdin, and a folder's `tar` sends its
+  status around the pipe (`zstdOf` in `src/transfer.js`).
+- **A child's stderr is always read.** A `tar` with a page of errors filled its pipe and stopped,
+  and the transfer hung. The first lines are shown, without escapes.
+- **A host that could not be asked has no answer.** A failed zstd probe is not cached.
+
+A host's word sets a local file's permission bits and never its setuid, setgid, or sticky bit.
 
 A non-zero exit from the playbook is a hard failure. Warnings and suggested actions are _always_
 communicated through the sidecar, never through exit codes — this is the explicit lesson from the

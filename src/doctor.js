@@ -435,19 +435,17 @@ async function checkHost(name, address, configHostNames) {
 
     // Probe + refresh the zstd capability cache; skipped on an unreachable
     // host, where the probe could only fail.
-    try {
-      const hasZstd = await refreshHostZstd(address, name);
-      if (hasZstd) {
-        out.items.push({status: 'ok', label: 'zstd: present (compressed transfers)'});
-      } else {
-        out.items.push({
-          status: 'warn',
-          label: 'zstd: missing on remote',
-          hint: `install zstd on ${name} to enable compressed put/get/staging (falls through to raw tar without it)`
-        });
-      }
-    } catch {
-      // Probe failure is non-fatal; the capability cache is best-effort.
+    const hasZstd = await refreshHostZstd(address, name);
+    if (hasZstd) {
+      out.items.push({status: 'ok', label: 'zstd: present (compressed transfers)'});
+    } else if (hasZstd === null) {
+      out.items.push({status: 'warn', label: 'zstd: the host did not answer the check'});
+    } else {
+      out.items.push({
+        status: 'warn',
+        label: 'zstd: missing on remote',
+        hint: `install zstd on ${name} to enable compressed put/get/staging (falls through to raw tar without it)`
+      });
     }
 
     const la = await run(

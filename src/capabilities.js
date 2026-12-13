@@ -1,10 +1,7 @@
 // src/capabilities.js — remote host capability detection + cache.
 //
-// Right now there's exactly one capability tracked: whether zstd is present
-// on the *remote* host, which decides whether `playbash put`/`get` on
-// directories and `stagePlaybookDir` compress the tar stream before ssh.
-// The module is written so future capability probes (xz, a specific tar
-// feature) can be added without reshaping the cache file.
+// The one capability is whether the host has zstd, which decides whether
+// transfers and staging compress.
 //
 // The local side compresses with Node's built-in zstd (`node:zlib`, Node
 // 22.15+, the package's floor in `engines`), so only the remote side is
@@ -47,38 +44,24 @@ function saveCache(hostName, entry) {
   writeFileSync(cachePath(hostName), JSON.stringify(entry) + '\n');
 }
 
-// One ssh round trip: `command -v zstd >/dev/null 2>&1 && echo yes || echo no`.
-// The if/then/else shape avoids the `a && b || c` pitfall (if `echo yes`
-// itself somehow failed, `|| echo no` would fire). Errors or unparseable
-// output are treated as "no" so the pipeline falls through to raw tar.
-export async function probeRemoteZstd(address) {
-  try {
-    const r = await sshRun(
-      address,
-      'if command -v zstd >/dev/null 2>&1; then echo yes; else echo no; fi'
-    );
-    if (r.code !== 0) return false;
-    return r.stdout.trim() === 'yes';
-  } catch {
-    return false;
-  }
+// One ssh round trip. null when the host could not be asked.
+async function probeRemoteZstd(address) {
+  const r = await sshRun(
+    address,
+    'if command -v zstd >/dev/null 2>&1; then echo yes; else echo no; fi'
+  );
+  return r.code === 0 ? r.stdout.trim() === 'yes' : null;
 }
 
-// Cached remote-capability check. First call per host costs one ssh probe;
-// subsequent calls (same process or fresh process) read the on-disk cache.
+// The cached answer, or one probe. A host that could not be asked gets raw
+// tar this time and is asked again the next.
 export async function hostHasZstd(address, hostName) {
-  const cached = loadCache(hostName);
-  if (cached && typeof cached.zstd === 'boolean') return cached.zstd;
-  const ok = await probeRemoteZstd(address);
-  saveCache(hostName, {zstd: ok, probedAt: new Date().toISOString()});
-  return ok;
+  return loadCache(hostName)?.zstd ?? (await refreshHostZstd(address, hostName)) ?? false;
 }
 
-// Force-probe + cache refresh. Used by `playbash doctor` to warm the cache
-// proactively and to catch post-install capability changes. Ignores any
-// existing cache entry.
+// Probe whatever the cache says, and record the answer, when there is one.
 export async function refreshHostZstd(address, hostName) {
-  const ok = await probeRemoteZstd(address);
-  saveCache(hostName, {zstd: ok, probedAt: new Date().toISOString()});
-  return ok;
+  const zstd = await probeRemoteZstd(address);
+  if (zstd !== null) saveCache(hostName, {zstd, probedAt: new Date().toISOString()});
+  return zstd;
 }

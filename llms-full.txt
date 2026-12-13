@@ -49,8 +49,8 @@ brew install uhop/tap/playbash
 - `playbash push TARGETS PATH [-n LINES] [-p N] [--sudo] [--report]`: upload a script or folder and run it.
 - `playbash debug TARGETS PLAYBOOK [--sudo]`: `run` with the live view off and `info` events shown.
 - `playbash exec TARGETS [--] COMMAND... [-n LINES] [-p N] [-N] [--sudo]`: run one command through the same wrapper and fan-out, with no playbook and no events.
-- `playbash put TARGETS LOCAL_PATH [REMOTE_PATH] [-p N] [--sudo] [-N]`: copy a file or folder to the targets.
-- `playbash get TARGETS REMOTE_PATH [LOCAL_PATH] [-p N] [--sudo] [-N]`: copy a file or folder from the targets; with several targets, the local path holds `{host}`.
+- `playbash put TARGETS LOCAL_PATH [REMOTE_PATH] [-p N] [--sudo] [-N]`: copy a file or folder to the targets. A file keeps its mode and replaces the old one only once it is whole; to put it in an existing folder, end REMOTE_PATH with `/`.
+- `playbash get TARGETS REMOTE_PATH [LOCAL_PATH] [-p N] [--sudo] [-N]`: copy a file or folder from the targets; with several targets, the local path holds `{host}`. A file keeps its permission bits, without setuid, setgid, and sticky, and a failed `get` leaves the local file as it was.
 - `playbash list`: every playbook name this machine can run; a bundled example is marked `(bundled)`.
 - `playbash hosts`: the inventory's hosts with their addresses, then its groups.
 - `playbash log [HOST] [PLAYBOOK] [--stats [--by-command]] [--prune AGE [--apply] [--verbose]]`: show the latest log with terminal escapes removed, or count or prune logs under `~/.cache/playbash/runs/`.

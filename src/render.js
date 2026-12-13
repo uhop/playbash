@@ -115,7 +115,8 @@ export const COLOR = COLOR_ENABLED
 // message. Callers use `truncateStatus` rather than hand-rolling the slice.
 export const STATUS_WORD_MAX_LEN = 60;
 
-export function truncateStatus(msg) {
+export function truncateStatus(text) {
+  const msg = text.split(/\r?\n/, 1)[0];
   if (msg.length <= STATUS_WORD_MAX_LEN) return msg;
   return msg.slice(0, STATUS_WORD_MAX_LEN - 1) + '…';
 }
