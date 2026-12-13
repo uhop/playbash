@@ -25,7 +25,7 @@ import {
 } from '../src/commands.js';
 import {cmdGet, cmdPut} from '../src/transfer.js';
 import {die} from '../src/errors.js';
-import {COLOR} from '../src/render.js';
+import {COLOR, show} from '../src/output.js';
 import {filterSelf, isSelfAddress, loadInventory, resolveTargets} from '../src/inventory.js';
 import {runDoctor} from '../src/doctor.js';
 import {REMOTE_DIR} from '../src/paths.js';
@@ -183,7 +183,7 @@ async function resolveAndValidate(targetArg) {
 
   // With @self in the list, a skipped name is this machine under another name.
   if (skipped.length > 0 && !targets.some(t => t.isSelf)) {
-    process.stderr.write(
+    show(
       `${COLOR.dim}· skipping self (${skipped.join(', ')}); add @self to include${COLOR.reset}\n`
     );
   }
@@ -202,7 +202,7 @@ async function resolveAndValidate(targetArg) {
           const r = offlineReasons.get(n);
           return r && r !== 'offline' ? `${n} (${r})` : n;
         });
-        process.stderr.write(`${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`);
+        show(`${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`);
       }
       if (offlineNames.size === remoteTargets.length && !targets.some(t => t.isSelf))
         die('all targets are unreachable');
@@ -351,15 +351,13 @@ switch (command) {
         } catch (err) {
           die(err.message);
         }
-        process.stderr.write(
+        show(
           customPathKind === 'dir'
             ? `${COLOR.dim}· ${playbookArg} is a directory playbook — using push mode${COLOR.reset}\n`
             : `${COLOR.dim}· ${playbookArg} is a file path — using push mode${COLOR.reset}\n`
         );
       } else {
-        process.stderr.write(
-          `${COLOR.dim}· ${playbookArg} is a templated path — using push mode${COLOR.reset}\n`
-        );
+        show(`${COLOR.dim}· ${playbookArg} is a templated path — using push mode${COLOR.reset}\n`);
       }
     } else {
       if (!/^[a-zA-Z0-9._-]+$/.test(playbookArg)) die(`invalid playbook name "${playbookArg}"`);

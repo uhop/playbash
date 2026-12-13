@@ -37,15 +37,8 @@ import {
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
-import {
-  COLOR,
-  HostSlot,
-  Rectangle,
-  StatusBoard,
-  buildStatusLine,
-  sanitizeForRect,
-  truncateStatus
-} from './render.js';
+import {COLOR, buildStatusLine, sanitizeForRect, show, truncateStatus} from './output.js';
+import {HostSlot, Rectangle, StatusBoard} from './render.js';
 import {isSelfAddress} from './inventory.js';
 import {
   aggregateEvents,
@@ -833,7 +826,7 @@ async function runHostSingle({
   const note = text => {
     if (!live) return;
     if (rect.active) rect.feed(`\n${COLOR.magenta}${text}${COLOR.reset}\n`);
-    else process.stderr.write(`${text}\n`);
+    else show(`${text}\n`);
   };
   setLiveDisplay({
     finish: () => {
@@ -881,7 +874,7 @@ async function runHostSingle({
   rect.finish();
 
   const elapsed = (summary.elapsedMs / 1000).toFixed(1);
-  process.stderr.write(
+  show(
     buildStatusLine({
       ok: summary.ok,
       hostName,
@@ -900,7 +893,7 @@ async function runHostSingle({
     // for the log; when it failed, you do. `playbash log` finds any past
     // run regardless. A failed push ran nothing and has none.
     if (summary.logPath) {
-      process.stderr.write(`  ${COLOR.dim}↳ ${summary.logPath}${COLOR.reset}\n`);
+      show(`  ${COLOR.dim}↳ ${summary.logPath}${COLOR.reset}\n`);
     }
   }
 
@@ -935,7 +928,7 @@ function renderFailureTail(tail) {
   for (const line of tail) {
     let truncated = line;
     if (truncated.length > max) truncated = truncated.slice(0, max - 1) + '…';
-    process.stderr.write(`${COLOR.dim}${indent}${truncated}${COLOR.reset}\n`);
+    show(`${COLOR.dim}${indent}${truncated}${COLOR.reset}\n`);
   }
 }
 
@@ -1292,7 +1285,7 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
     else if (slot.state === 'ok') okCount++;
     else failCount++;
     const elapsed = (slot.elapsedMs / 1000).toFixed(1);
-    process.stderr.write(
+    show(
       buildStatusLine({
         ok: slot.state === 'ok',
         hostName: slot.name,
@@ -1305,12 +1298,12 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
     if (showCapturedOutput) {
       if (slot.capturedOutput && slot.capturedOutput.trim()) {
         for (const line of slot.capturedOutput.trimEnd().split(/\r?\n/)) {
-          process.stderr.write(`  ${line}\n`);
+          show(`  ${line}\n`);
         }
       }
       if (slot.state !== 'ok' && !slot.isOffline && slot.statusWord !== 'skipped') {
         if (slot.logPath) {
-          process.stderr.write(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
+          show(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
         }
       }
     } else {
@@ -1318,7 +1311,7 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
       if (slot.state !== 'ok') {
         renderFailureTail(slot.tail);
         if (slot.logPath) {
-          process.stderr.write(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
+          show(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
         }
       }
     }
@@ -1334,9 +1327,7 @@ function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
     summaryParts.push(`${COLOR.bold}${COLOR.red}${failCount} failed${COLOR.reset}`);
   if (skippedCount > 0) summaryParts.push(`${COLOR.dim}${skippedCount} skipped${COLOR.reset}`);
   if (offlineCount > 0) summaryParts.push(`${COLOR.dim}${offlineCount} offline${COLOR.reset}`);
-  process.stderr.write(
-    `\n${COLOR.dim}done in ${totalElapsed}s${COLOR.reset} · ${summaryParts.join(', ')}\n`
-  );
+  show(`\n${COLOR.dim}done in ${totalElapsed}s${COLOR.reset} · ${summaryParts.join(', ')}\n`);
 
   renderAggregated(aggregateEvents(slots));
 

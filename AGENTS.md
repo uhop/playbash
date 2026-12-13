@@ -56,6 +56,8 @@ macOS, as the operator machine and as targets; Windows is out of scope.
   `completion.bash` beside itself through `import.meta.url`.
 - **`src/inventory.js`**: loading `~/.config/playbash/inventory.json`, group arithmetic, target
   resolution, self detection.
+- **`src/output.js`**: what a run prints: where it goes, its colors, the escapes a host's text may
+  keep, and its lines.
 - **`src/render.js`**, **`src/sidecar.js`**: the live rectangle and status board; parsing and
   summarizing the JSON-lines events playbooks write.
 - **`src/transfer.js`**: `put` and `get`; **`src/doctor.js`** — `playbash doctor`;

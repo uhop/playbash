@@ -41,7 +41,7 @@ _playbash_on_int() {
 }
 trap _playbash_on_int INT
 
-# Whether descriptor $1 takes colors, by the rule src/render.js applies.
+# Whether descriptor $1 takes colors, by the rule src/output.js applies.
 _playbash_colors() {
   [ -t "$1" ] && [ -z "${NO_COLOR+x}${PLAYBASH_NO_COLOR+x}" ]
 }

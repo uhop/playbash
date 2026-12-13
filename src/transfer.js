@@ -26,7 +26,7 @@ import {basename, dirname, join, posix} from 'node:path';
 import {Readable} from 'node:stream';
 import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
-import {COLOR, buildStatusLine, truncateStatus} from './render.js';
+import {COLOR, buildStatusLine, show, truncateStatus} from './output.js';
 import {die} from './errors.js';
 import {isSelfAddress} from './inventory.js';
 import {expandTemplate, runFanout} from './runner.js';
@@ -185,7 +185,7 @@ async function runTransferSingle(target, mode, transferFn) {
   const seconds = () => ((Date.now() - start) / 1000).toFixed(1);
   try {
     const msg = await transferFn(target.name, target.address);
-    process.stderr.write(
+    show(
       buildStatusLine({
         ok: true,
         hostName: target.name,
@@ -195,10 +195,10 @@ async function runTransferSingle(target, mode, transferFn) {
         elapsed: seconds()
       }) + '\n'
     );
-    if (msg) process.stderr.write(`  ${COLOR.dim}${msg}${COLOR.reset}\n`);
+    if (msg) show(`  ${COLOR.dim}${msg}${COLOR.reset}\n`);
   } catch (err) {
     const status = truncateStatus(err.message);
-    process.stderr.write(
+    show(
       buildStatusLine({
         ok: false,
         hostName: target.name,
@@ -209,7 +209,7 @@ async function runTransferSingle(target, mode, transferFn) {
       }) + '\n'
     );
     if (status !== err.message) {
-      for (const line of err.message.split(/\r?\n/)) process.stderr.write(`  ${line}\n`);
+      for (const line of err.message.split(/\r?\n/)) show(`  ${line}\n`);
     }
     process.exit(1);
   }

@@ -1,193 +1,33 @@
-// src/render.js — terminal rendering primitives.
-//
-// Everything that draws to the user's terminal lives here:
-//   - ANSI sanitizer (strips terminal-hostile escapes, keeps SGR/colors)
-//   - COLOR palette (dark/light-bg friendly, NO_COLOR honored)
-//   - buildStatusLine (shared between single-host and fan-out summaries)
-//   - Rectangle (single-host live view)
-//   - HostSlot + StatusBoard (multi-host fan-out live view)
-//
-// No I/O side effects beyond writing to process.stdout / process.stderr.
-// No domain logic. The runner imports from here.
+// src/render.js — the live views: the rectangle for one host, the status
+// board for several. They draw in place and erase themselves.
 
-// --- ANSI utilities ---
-
-// Strips all CSI sequences. Matches console-toolkit's `matchCsiNoGroups`:
-// ESC '[' + params (0x30-0x3F) + intermediates (0x20-0x2F) + final (0x40-0x7E).
-const CSI_RE = /\x1B\[[\x30-\x3F]*[\x20-\x2F]*[\x40-\x7E]/g;
-
-export const stripAnsi = s => s.replace(CSI_RE, '');
-
-export function visibleLength(s) {
-  return stripAnsi(s).length;
-}
-
-// Strip escape sequences that would interfere with the rectangle's cursor
-// management. Keeps SGR (color) so the rectangle is still pretty. The full
-// uncut byte stream still goes to the log file unchanged.
-//
-// Chunk boundaries can split an escape sequence; we accept the rare case
-// of a partial sequence leaking through. Tools tend to emit escape
-// sequences in single writes, so this is rare in practice.
-export function sanitizeForRect(input) {
-  const text = typeof input === 'string' ? input : input.toString('utf8');
-  return (
-    text
-      // OSC: ESC ] ... BEL or ESC \
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-      // DCS / SOS / PM / APC: ESC [PX^_] ... ESC \
-      .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
-      // CSI sequences whose final byte is NOT 'm' (SGR is 'm', drop the rest)
-      .replace(/\x1b\[[0-9;?<>!]*[A-Za-ln-z]/g, '')
-      // Two-char ESC sequences (ESC c reset, ESC =/> keypad, ESC 7/8 save/restore, etc.)
-      .replace(/\x1b[=>cDEHMNOZ()78]/g, '')
-  );
-}
-
-// Truncate to `width` visible columns, copying ANSI codes through
-// verbatim (they take zero columns). Always closes with a reset to
-// avoid bleeding colors past the rectangle edge.
-export function truncateToWidth(s, width) {
-  if (visibleLength(s) <= width) return s;
-  let out = '';
-  let visible = 0;
-  let i = 0;
-  while (i < s.length && visible < width) {
-    if (s[i] === '\x1b' && s[i + 1] === '[') {
-      let j = i + 2;
-      while (j < s.length && !/[a-zA-Z]/.test(s[j])) j++;
-      out += s.slice(i, j + 1);
-      i = j + 1;
-    } else {
-      out += s[i];
-      visible++;
-      i++;
-    }
-  }
-  return out + '\x1b[0m';
-}
-
-// --- Color palette ---
-//
-// Active only when stderr is a tty AND no NO_COLOR-style override is set.
-// Falls back to empty strings otherwise so redirected, piped, or NO_COLOR
-// output stays plain.
-//
-// The palette is chosen to be legible on both dark and light terminal
-// backgrounds:
-//
-//   - green / red / magenta: default ANSI, work on both.
-//   - orange (256-color 208) for warnings instead of yellow 33, which
-//     is essentially invisible on a white background.
-//   - failure glyph uses bg-color so the bg dominates either way.
-//   - dim and bold are background-independent.
-//
-// NO_COLOR is the de facto standard (https://no-color.org); any value,
-// including empty, disables colors. PLAYBASH_NO_COLOR is the local
-// override for users who want colors elsewhere but not here.
-
-const COLOR_ENABLED =
-  process.stderr.isTTY && !('NO_COLOR' in process.env) && !('PLAYBASH_NO_COLOR' in process.env);
-
-export const COLOR = COLOR_ENABLED
-  ? {
-      reset: '\x1b[0m',
-      bold: '\x1b[1m',
-      dim: '\x1b[2m',
-      green: '\x1b[32m',
-      red: '\x1b[31m',
-      orange: '\x1b[38;5;208m',
-      magenta: '\x1b[35m',
-      // Failure marker: bold bright-white on red background. One glyph
-      // wide so column 1 stays aligned with successful runs.
-      fail: '\x1b[1;97;41m'
-    }
-  : Object.fromEntries(
-      ['reset', 'bold', 'dim', 'green', 'red', 'orange', 'magenta', 'fail'].map(k => [k, ''])
-    );
-
-// --- Status line builder (shared between single-host and fan-out) ---
-
-// Short error / status messages shown after a ✗ glyph on a one-line row.
-// 60 chars is the widest we'll render before truncating; long stack-trace-y
-// error messages get cut off with an ellipsis so the reader can see at a
-// glance that the tail was elided rather than suspecting it's the whole
-// message. Callers use `truncateStatus` rather than hand-rolling the slice.
-export const STATUS_WORD_MAX_LEN = 60;
-
-export function truncateStatus(text) {
-  const msg = text.split(/\r?\n/, 1)[0];
-  if (msg.length <= STATUS_WORD_MAX_LEN) return msg;
-  return msg.slice(0, STATUS_WORD_MAX_LEN - 1) + '…';
-}
-
-export function buildStatusLine({ok, hostName, playbook, label, status, elapsed}) {
-  const glyph = ok ? `${COLOR.green}✓${COLOR.reset}` : `${COLOR.fail}✗${COLOR.reset}`;
-  const host = `${COLOR.bold}${hostName}${COLOR.reset}`;
-  const tail = ok
-    ? `${COLOR.dim}in ${elapsed}s${COLOR.reset}`
-    : `${COLOR.bold}${COLOR.red}${status}${COLOR.reset} ${COLOR.dim}in ${elapsed}s${COLOR.reset}`;
-  const localTag = label ? ` ${COLOR.dim}${label}${COLOR.reset}` : '';
-  return `${glyph} ${host} ${playbook} ${tail}${localTag}`;
-}
+import {COLOR, LastLines, show, truncateToWidth} from './output.js';
 
 // --- Rectangle (single-host live view) ---
 
 export class Rectangle {
   constructor(height) {
     this.height = height;
-    this.committed = [];
-    this.current = '';
-    // Set when we see CR; cleared on the next byte. Allows us to treat
-    // CRLF as a single line ending and a lone CR as a progress-bar
-    // line-reset, even when the CR and the following byte arrive in
-    // different chunks.
-    this.pendingCR = false;
+    this.lines = new LastLines(height);
     this.active = process.stdout.isTTY && height > 0;
   }
   start() {
     if (!this.active) return;
     process.stdout.write('\n'.repeat(this.height));
   }
-  feed(chunk) {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (this.pendingCR) {
-        this.pendingCR = false;
-        if (ch === '\n') {
-          // CRLF — line ending. Commit and continue.
-          this.commit();
-          continue;
-        }
-        // Lone CR — progress-bar style line reset. Fall through to
-        // process the current byte as a fresh line.
-        this.current = '';
-      }
-      if (ch === '\r') {
-        this.pendingCR = true;
-      } else if (ch === '\n') {
-        this.commit();
-      } else {
-        this.current += ch;
-      }
-    }
+  feed(text) {
+    this.lines.feed(text);
     this.redraw();
-  }
-  commit() {
-    this.committed.push(this.current);
-    if (this.committed.length > this.height - 1) this.committed.shift();
-    this.current = '';
   }
   redraw() {
     if (!this.active) return;
     const width = process.stdout.columns || 80;
     let out = `\x1b[${this.height}A`;
     for (let i = 0; i < this.height - 1; i++) {
-      const line = this.committed[i] || '';
+      const line = this.lines.committed[i] || '';
       out += '\r\x1b[2K' + truncateToWidth(line, width) + '\n';
     }
-    out += '\r\x1b[2K' + truncateToWidth(this.current, width) + '\n';
+    out += '\r\x1b[2K' + truncateToWidth(this.lines.current, width) + '\n';
     // The terminal echoes a Ctrl-C as ^C on the line under the rectangle.
     out += '\r\x1b[2K';
     process.stdout.write(out);
@@ -216,11 +56,7 @@ export class HostSlot {
     this.startedAt = 0;
     this.finishedAt = 0;
     this.lastActivityAt = 0;
-    this.rectHeight = rectHeight;
-    // Per-host ring buffer mirroring Rectangle's state.
-    this.committed = [];
-    this.current = '';
-    this.pendingCR = false;
+    this.lines = new LastLines(rectHeight);
     this.statusWord = ''; // 'exit N', 'signal X', or offline reason
     this.label = null; // '(pushed)' when the host had no installed copy
     this.isOffline = false; // true when skipped due to preflight probe
@@ -233,30 +69,7 @@ export class HostSlot {
 
   feed(text) {
     this.lastActivityAt = Date.now();
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (this.pendingCR) {
-        this.pendingCR = false;
-        if (ch === '\n') {
-          this.commit();
-          continue;
-        }
-        this.current = '';
-      }
-      if (ch === '\r') {
-        this.pendingCR = true;
-      } else if (ch === '\n') {
-        this.commit();
-      } else {
-        this.current += ch;
-      }
-    }
-  }
-
-  commit() {
-    this.committed.push(this.current);
-    if (this.committed.length > this.rectHeight - 1) this.committed.shift();
-    this.current = '';
+    this.lines.feed(text);
   }
 }
 
@@ -297,12 +110,12 @@ export class StatusBoard {
   start() {
     if (!this.active) {
       // Non-tty: just print the header once and let chunks fall on the floor.
-      process.stderr.write(this.headerLine + '\n\n');
+      show(this.headerLine + '\n\n');
       return;
     }
     // Reserve total rows. Cursor ends one line below the reserved area,
     // which is our anchor.
-    process.stderr.write('\n'.repeat(this.totalRows));
+    show('\n'.repeat(this.totalRows));
     this.draw();
     // Re-render once a second so elapsed times advance even when no
     // chunks arrive.
@@ -471,9 +284,9 @@ export class StatusBoard {
         let line = '';
         if (focus) {
           if (i < this.rectHeight - 1) {
-            line = focus.committed[i] || '';
+            line = focus.lines.committed[i] || '';
           } else {
-            line = focus.current;
+            line = focus.lines.current;
           }
         }
         out += '\r\x1b[2K  ' + truncateToWidth(line, width) + '\n';
@@ -481,7 +294,7 @@ export class StatusBoard {
     }
     // The terminal echoes a Ctrl-C as ^C on the line under the board.
     out += '\r\x1b[2K';
-    process.stderr.write(out);
+    show(out);
   }
 
   finish() {
@@ -495,7 +308,7 @@ export class StatusBoard {
     let out = `\x1b[${this.totalRows}A`;
     for (let i = 0; i < this.totalRows; i++) out += '\r\x1b[2K\n';
     out += `\x1b[${this.totalRows}A`;
-    process.stderr.write(out);
+    show(out);
     // A late notice must not draw over the summary that follows.
     this.active = false;
   }

@@ -34,7 +34,7 @@ import {existsSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 
-import {COLOR} from './render.js';
+import {COLOR} from './output.js';
 import {INVENTORY_PATH, isSelfAddress, loadInventory} from './inventory.js';
 import {
   HELPER_LIB,

@@ -599,7 +599,7 @@ runs. Both go to stdout through `_playbash_show`, bold cyan when stdout is a ter
 2026-12-13, the look the dotfiles' `echoRun --bold` gave `upd`). The terminal is tested at each
 line, so a section redirected to a file stays plain there; a step that pipes its command, as
 `softwareupdate` does into `tee`, shows the line before the pipe. `NO_COLOR` and `PLAYBASH_NO_COLOR`
-turn off these and the colored events, by the rule `src/render.js` applies. An `@self` run starts
+turn off these and the colored events, by the rule `src/output.js` applies. An `@self` run starts
 the playbook on pipes, so its headings are plain. The colors are written out in `playbash.sh`:
 `options.bash` needs bash 4.
 
@@ -773,7 +773,8 @@ so injection is not a concern.
 bin/
   playbash                  # Node CLI entrypoint: argument parsing and dispatch
 src/
-  render.js                 # Rectangle, HostSlot, StatusBoard, COLOR, sanitizer
+  output.js                 # what a run prints: the stream, COLOR, sanitizer, Lines
+  render.js                 # Rectangle, HostSlot, StatusBoard
   inventory.js              # load, resolve, self detection, target filtering
   sidecar.js                # JSON-lines parser, per-host + cross-host aggregation
   staging.js                # staging the wrapper, helper, and pushed playbooks; BatchMode ssh
@@ -811,9 +812,9 @@ Notes:
 - There is no `connection.js` because connection lifecycle is delegated to `~/.ssh/config` (see
   [Connection management](#connection-management)).
 - `cmdList` filters out `.js` files defensively, in case future helpers land in `bin/`.
-- Dependency graph: entry → runner, commands, transfer, inventory, render, doctor; runner → render,
-  inventory, sidecar, staging; staging ↔ runner (cyclic — `registerChild` accessed at call time
-  only, safe in ESM). No other cycles.
+- Dependency graph: entry → runner, commands, transfer, inventory, output, doctor; runner → output,
+  render, inventory, sidecar, staging; staging ↔ runner (cyclic — `registerChild` accessed at call
+  time only, safe in ESM). No other cycles.
 - All ssh invocations pass `-o BatchMode=yes`. Passwordless auth (key agent or pre-configured
   public-key) is a hard requirement — same as ansible / pyinfra / fabric. Auth failures are fast and
   deterministic.
@@ -913,7 +914,7 @@ Two sections:
     one that does not parse, nothing when the host has none.
 
 The renderer aligns the env section with two padded columns (`name` and `message`) and the host
-section with three (`name`, `address`, item label), reusing `COLOR` from `render.js` for the
+section with three (`name`, `address`, item label), reusing `COLOR` from `output.js` for the
 `✓ / ⚠ / ✗` glyphs and dim hint arrows. Single-item hosts inline; multi-item hosts stack their items
 under the host row. The summary line `N ok · N warn · N fail` is computed across the union of env
 and host items. Exit code is 1 if any `fail` is present (warns are non-fatal), 0 otherwise.

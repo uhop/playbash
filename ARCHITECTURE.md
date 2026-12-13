@@ -15,7 +15,8 @@ src/
   staging.js          # staging the remote side and pushed playbooks into ~/.cache/playbash-staging
   playbooks.js        # a playbook name on this machine: the user's copy, else the bundled example
   inventory.js        # inventory loading, group arithmetic, target resolution, self detection
-  render.js           # live rectangle, status board, ANSI sanitizer, colors
+  output.js           # what a run prints: the stream, colors, escapes, lines
+  render.js           # live rectangle, status board
   sidecar.js          # JSON-lines events: parsing, per-host summary, cross-host aggregation
   transfer.js         # put and get, over ssh or a local sh for @self
   commands.js         # list, hosts, log, the hidden completion helpers, --bash-completion
@@ -41,15 +42,16 @@ dev-docs/
 ## Module dependency graph
 
 ```
-bin/playbash ── runner, commands, transfer, inventory, render, doctor, errors
-runner ──────── render, inventory, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
-staging ─────── runner (registerChild, read at call time), capabilities, playbooks, paths, shell-escape
-transfer ────── runner, staging, capabilities, inventory, render, shell-escape, errors
-doctor ──────── capabilities, inventory, playbooks, paths, render, shell-escape, ssh-config, subprocess
-commands ────── inventory, playbooks, paths, render, errors
+bin/playbash ── runner, commands, transfer, inventory, output, doctor, errors
+runner ──────── output, render, inventory, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
+staging ─────── runner (registerChild, read at call time), capabilities, output, playbooks, paths, shell-escape
+transfer ────── runner, staging, capabilities, inventory, output, shell-escape, errors
+doctor ──────── capabilities, inventory, playbooks, paths, output, shell-escape, ssh-config, subprocess
+commands ────── inventory, playbooks, paths, output, errors
 capabilities ── staging (sshRun)
 playbooks ───── paths
-sidecar ─────── render
+sidecar ─────── output
+render ──────── output
 inventory ───── errors
 ```
 

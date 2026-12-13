@@ -26,7 +26,7 @@ import {createZstdCompress, zstdCompress} from 'node:zlib';
 
 import {HELPER_LIB, PKG_LIB, PTY_WRAPPER, STAGING_DIR, STAGING_DIR_LOCAL} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
-import {sanitizeForRect, stripAnsi} from './render.js';
+import {sanitizeForRect, stripAnsi} from './output.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';

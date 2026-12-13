@@ -11,7 +11,7 @@
 import {readFileSync, readdirSync, statSync, unlinkSync, rmdirSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
 
-import {COLOR, sanitizeForRect, stripAnsi} from './render.js';
+import {COLOR, sanitizeForRect, stripAnsi} from './output.js';
 import {die} from './errors.js';
 import {isSelfAddress, loadInventory} from './inventory.js';
 import {COMPLETION_SCRIPT, LOG_DIR, PLAYBOOK_DIR, PLAYBOOK_PREFIX} from './paths.js';

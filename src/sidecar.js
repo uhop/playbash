@@ -1,10 +1,7 @@
 // src/sidecar.js — sidecar JSON-lines parsing, per-host summary
 // rendering, and cross-host event aggregation.
 //
-// Imports COLOR from ./render.js so the rendered summary uses the same
-// palette as the live status board.
-
-import {COLOR} from './render.js';
+import {COLOR, show} from './output.js';
 
 export function parseSidecar(text, hostName) {
   const events = [];
@@ -45,21 +42,21 @@ export function renderSummary(events, {verbose}) {
   for (const ev of byLevel.action) {
     const kind = ev.kind || 'unknown';
     const target = ev.target ? ` ${COLOR.dim}[${ev.target}]${COLOR.reset}` : '';
-    process.stderr.write(
+    show(
       `  ${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${ev.msg}\n`
     );
   }
   for (const ev of byLevel.warn) {
     const target = ev.target ? `${ev.target} ${COLOR.dim}·${COLOR.reset} ` : '';
-    process.stderr.write(`  ${COLOR.orange}⚠${COLOR.reset} ${target}${ev.msg}\n`);
+    show(`  ${COLOR.orange}⚠${COLOR.reset} ${target}${ev.msg}\n`);
   }
   for (const ev of byLevel.error) {
-    process.stderr.write(`  ${COLOR.red}✖${COLOR.reset} ${ev.msg}\n`);
+    show(`  ${COLOR.red}✖${COLOR.reset} ${ev.msg}\n`);
   }
   if (verbose) {
     for (const ev of byLevel.info) {
       const step = ev.step ? `${COLOR.dim}[${ev.step}]${COLOR.reset} ` : '';
-      process.stderr.write(`  ${COLOR.dim}·${COLOR.reset} ${step}${ev.msg}\n`);
+      show(`  ${COLOR.dim}·${COLOR.reset} ${step}${ev.msg}\n`);
     }
   }
 }
@@ -96,19 +93,19 @@ export function aggregateEvents(slots) {
 
 export function renderAggregated(aggregated) {
   if (aggregated.length === 0) return;
-  process.stderr.write('\n');
+  show('\n');
   for (const g of aggregated) {
     const hostList = g.hosts.join(', ');
     const count = `${g.hosts.length} hosts`;
     if (g.level === 'action') {
       const kind = g.kind || 'unknown';
       const target = g.target ? ` ${COLOR.dim}[${g.target}]${COLOR.reset}` : '';
-      process.stderr.write(
+      show(
         `${COLOR.magenta}⏵${COLOR.reset} ${kind}${target} ${COLOR.dim}·${COLOR.reset} ${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
       );
     } else {
       const target = g.target ? `${g.target} ${COLOR.dim}·${COLOR.reset} ` : '';
-      process.stderr.write(
+      show(
         `${COLOR.orange}⚠${COLOR.reset} ${target}${count}: ${COLOR.dim}${hostList}${COLOR.reset}\n`
       );
     }
