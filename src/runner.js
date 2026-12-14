@@ -346,7 +346,6 @@ function buildPlaybookCommand({
       ? `[ -f ${wrapperPath} ] && [ -x ${playbook} ] || ` +
         `{ echo __playbash_wrap_noexec; exit 127; }; `
       : '') +
-    `LC_ALL=C ` +
     `PLAYBASH_REPORT=${reportPath} ` +
     `PLAYBASH_HOST=${shellQuote(hostName)} ` +
     `PLAYBASH_LIBS=${libs} ` +
@@ -362,7 +361,6 @@ function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
   const escaped = command.replace(/'/g, "'\\''");
   return (
     (guarded ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; ` : '') +
-    `LC_ALL=C ` +
     `PLAYBASH_WRAP_FEATURES=int ` +
     `COLUMNS=${cols} LINES=${rows} ` +
     `exec python3 -u ${wrapperPath} bash -c '${escaped}'`

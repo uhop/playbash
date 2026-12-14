@@ -178,7 +178,7 @@ notice, and a list of nothing else is **refused**, with a hint to add `@self`.
 **`@self`:** names this machine under its hostname and runs the playbook **like any other host's,
 through a local `sh` in place of ssh**: the same command line, the same PTY wrapper, the same
 signals, and the same summary. Eugene, 2026-12-13: _"I usually run `playbash-daily` locally, so I
-don't expect a special treatment."_ Until 4.1.0 the playbook was a child of the runner, on pipes
+don't expect a special treatment."_ Through 4.1.0 the playbook was a child of the runner, on pipes
 with no terminal, for no recorded reason. Its headings had no color, `--sudo` typed the password
 into the playbook's input, and a playbook that ignored SIGTERM outlived a cancelled run. The price
 is `python3` on this machine. Two things differ from a remote run: the playbook gets the operator's
@@ -406,8 +406,9 @@ For each `(playbook, host)`:
    executable copy staged on a remote host would run. A `{host}` path with no file for `@self` skips
    it, as it skips a remote host.
 3. **Run playbook.** The runner spawns
-   `ssh "$host" -- env LC_ALL=C PLAYBASH_REPORT=... PLAYBASH_HOST=... PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py ~/.local/bin/playbash-foo`,
-   after the check in step 2. The Python wrapper allocates the PTY on the target and execvps the
+   `ssh "$host" -- PLAYBASH_REPORT=... PLAYBASH_HOST=... PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py ~/.local/bin/playbash-foo`,
+   after the check in step 2. The Python wrapper allocates the PTY on the target, gives it the size
+   in `LINES` and `COLUMNS`, sets the locale (§ Interactive input detection), and execvps the
    playbook in the child. The leading `exec` ensures python becomes the direct child of sshd's
    session shell with no intermediate `bash -c` to absorb signals.
 4. **Capture output.** Runner reads ssh's stdout (which carries the PTY-multiplexed stream from the
@@ -501,8 +502,10 @@ host only when the operator sets a limit:
 - **Regex match.** A sliding 4 KB window of the captured output is checked for known prompt patterns
   (`[sudo] password for`, `Password:` at end of line, `doas (...) password:`, `Sorry, try again`,
   `sudo: a terminal is required`, ...). Strong signal, fires immediately, very low false-positive
-  risk because the patterns are specific. `LC_ALL=C` is forced on the remote side so prompts are
-  predictable.
+  risk because the patterns are specific. The wrapper sets `LC_ALL=C.UTF-8`, so prompts are in
+  English, and drops `LANGUAGE`, which can override it. Through 4.1.0 it was plain `C`, where `ls`
+  escapes a name such as `résumé.txt`. `LC_CTYPE` alone would not do: the Rust `ls` on Ubuntu
+  ignores it. A host without that locale gets `C`.
 - **Silence.** The live views say how long a host has printed nothing, from 30 seconds on:
   `running 412s · quiet 95s` on the board, `· quiet 95s` beside the last line of a single host. The
   operator can tell a silent backup from a stalled server or a prompt the patterns don't know, and
@@ -521,11 +524,11 @@ produces a clean "these N hosts need you" list rather than a wall of stderr.
 **With `--sudo`** the runner answers a prompt instead of stopping the host. The rules come from the
 2026-12-13 audit and the work on it:
 
-- **Every prompt is answered.** Until 4.1.0 the second one counted as a wrong password, and the docs
-  told users to raise `timestamp_timeout` on the host. A password is wrong when `sudo`, the Rust
-  `sudo`, or `doas` says so in its own words (`REFUSED_RE`). A host whose sudoers changes the words
-  gets up to three tries, as `sudo` allows, before it stops.
-- **The wrapper passes an answer on only while echo is off.** Until 4.1.0 a line of output that
+- **Every prompt is answered.** Through 4.1.0 the second one counted as a wrong password, and the
+  docs told users to raise `timestamp_timeout` on the host. A password is wrong when `sudo`, the
+  Rust `sudo`, or `doas` says so in its own words (`REFUSED_RE`). A host whose sudoers changes the
+  words gets up to three tries, as `sudo` allows, before it stops.
+- **The wrapper passes an answer on only while echo is off.** Through 4.1.0 a line of output that
   looked like a prompt got the password typed with nobody reading it, and the terminal's echo put it
   on the screen and in the log. A real prompt turns echo off first: checked on both kinds of `sudo`
   and on `doas`, 2026-12-14. A program that does it just after its prompt has a second.
@@ -547,7 +550,9 @@ differently from Linux in two ways that matter here. Full debugging trail in
    the Mac target sat in `os.read(pty_master)` indefinitely if the playbook was silent — no
    notification that sshd had closed its stdout. Fixed by a 1-second `os.write(1, b"")` probe: a
    zero-byte write raises `EPIPE` reliably on Darwin within milliseconds of the read end closing, on
-   every wake of `poll()`. Costs one syscall per second of idle time.
+   every wake of `poll()`. Costs one syscall per second of idle time. On Linux that write succeeds
+   on a pipe nobody reads, so there the wrapper polls fd 1 as well. Through 4.1.0 it didn't, and a
+   silent playbook outlived a dropped connection.
 
 2. **macOS `waitpid` deadlock at exit.** When the `pty.fork()` child is a session leader and its
    subtree includes a program that grabbed the controlling terminal in raw mode (e.g. `sudo` reading

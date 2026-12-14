@@ -922,8 +922,37 @@ runner_pid=$!
 wait_step one && kill -INT -- "-$runner_pid" || true
 wait "$runner_pid" || true
 sleep 0.5
-check 'a playbook that ignores SIGTERM ends with a cancelled run' fails kill -KILL "$(cat "$HOME/stubborn")"
+gone() { ! kill -KILL "$(cat "$1")" 2>/dev/null; }
+check 'a playbook that ignores SIGTERM ends with a cancelled run' gone "$HOME/stubborn"
 command rm -f "$HOME"/.local/bin/playbash-{like,bare,stubborn}
+
+printf '=== what a host gives a playbook ===\n'
+check 'its terminal has a size' has_line "$(on_hosts exec inst -- 'stty size' || true)" '24 80'
+check 'the size of the one here' \
+  matches "$(typing sh -c "stty rows 40 cols 111; $pb exec -N -n 0 inst -- 'stty size; echo \$LINES \$COLUMNS'" </dev/null | tr -d '\r' | paste -sd, -)" '40 111,40 111'
+if locale -a | grep -ix 'c\.utf-\{0,1\}8' >/dev/null; then
+  mkdir -p "$HOSTS_DIR/inst/names"
+  touch "$HOSTS_DIR/inst/names/résumé.txt"
+  check 'a name outside ASCII shows as it is' \
+    has_line "$(on_hosts exec inst -- 'ls ~/names' || true)" 'résumé.txt'
+  check 'in English, whatever the host speaks' has_line \
+    "$(LC_TIME=C LANGUAGE=de on_hosts exec inst -- 'echo "$LC_ALL,${LANGUAGE-}"; sort <<<"$(printf "b\nA\na")" | paste -sd, -' | head -2 | paste -sd' ' -)" \
+    'C.UTF-8, A,a,b'
+else
+  printf '  skip no C.UTF-8 locale here\n'
+fi
+# The wrapper announces itself, then its command is silent; the reader takes the announcement.
+orphan="$work/orphan"
+python3 -u "$wrapper" sh -c "echo \$\$ >'$orphan'; exec sleep 30" </dev/null | { sleep 1; head -1 >/dev/null; } &
+sleep 3
+check 'a silent playbook ends when its caller is gone' gone "$orphan"
+command rm -f "$orphan"
+"$HOME/.local/bin/playbash" exec @self -- "echo \$\$ >'$orphan'; exec sleep 30" >/dev/null 2>&1 &
+runner_pid=$!
+for ((i = 0; i < 50; ++i)); do [[ -s $orphan ]] && break; sleep 0.1; done
+{ kill -KILL "$runner_pid" && wait "$runner_pid"; } 2>/dev/null || true
+sleep 2
+check 'also here, when playbash is killed outright' gone "$orphan"
 
 printf '=== --sudo ===\n'
 # Asks as sudo does: echo off first, then the prompt, and three tries.

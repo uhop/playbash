@@ -82,6 +82,8 @@ Every run stages three files in `~/.cache/playbash-staging/`: `playbash-wrap.py`
 - `PLAYBASH_LIBS`: the staging folder, where `playbash.sh` lives.
 - `PLAYBASH_REPORT`: the JSON-lines report file the helpers append to.
 - `PLAYBASH_HOST`: the target's name.
+- `LC_ALL=C.UTF-8` (`C` on a host without that locale), and `PAGER` and `GIT_PAGER` set to `cat`.
+- A terminal of the same size as the runner's, or 80 columns by 24 rows when the runner has none. `TERM` is not set.
 
 A playbook run by hand finds the helper at the same default path on any host playbash has reached; with `PLAYBASH_REPORT` unset, the helpers print events to stderr. A script `playbash` doesn't run, such as a cron job or a maintenance command on a host with the package installed, sources the package's own copies: `source "$(playbash --libs)/playbash.sh"`.
 

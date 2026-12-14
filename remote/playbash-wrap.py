@@ -9,35 +9,25 @@
 #   1. pty.forks and execvps the playbook in the child (gets its own
 #      session/process group via setsid, so killpg reaches the entire
 #      subtree — bash, sudo, apt, anything it spawns).
-#   2. In the parent, polls the PTY master in one select.poll call with
-#      a 1-second tick. On every wake, probes fd 1 with a zero-byte write
-#      to detect parent-pipe-close. This is the load-bearing piece: when
-#      sshd closes the wrapper's stdout (because the local ssh client
-#      died, the operator-side runner killed it, the network dropped,
-#      …) the next zero-byte write raises EPIPE — *even when the playbook
-#      is silent*, on every platform we run.
-#
-#      On Linux we could use `poll()` with `POLLHUP` on fd 1 for
-#      sub-millisecond latency. We don't, because Python's `select.poll`
-#      on macOS is emulated over `select(2)` and does NOT deliver POLLHUP
-#      on a closed pipe write end. The macOS-only path would hang
-#      forever in `os.read(pty_master)` if the playbook is silent —
-#      observed in milestone-11 dogfooding when the operator's stdin-watch
-#      detected a sudo prompt and killed the local ssh, but the wrapper
-#      on the Mac target sat in poll() and never noticed sshd had closed
-#      its stdout. The zero-byte-write probe is uniform across Linux and
-#      Darwin and costs one syscall per second of idle time.
+#   2. In the parent, relays the PTY, and ends the playbook when nobody
+#      reads fd 1 any more: sshd closed it (the local ssh client died, the
+#      runner killed it, the network dropped), or the runner of an @self
+#      run died. That must show while the playbook is silent. On Linux
+#      poll() reports it at once. On macOS it doesn't, and a zero-byte
+#      write raises EPIPE, so each wake tries one, at least every second.
+#      On Linux that write succeeds on a pipe nobody reads.
 #   3. Installs SIGTERM/SIGHUP/SIGINT/SIGPIPE handlers that killpg the
 #      bash group, as a belt-and-braces second cleanup path.
 #   4. Turns SIGUSR1 into a SIGINT for the playbook's process group: the
 #      runner's single Ctrl-C, which ends only the running section.
 #   5. Sets PAGER and GIT_PAGER to cat for the playbook, so nothing it
 #      runs waits in a pager.
+#   6. Gives the playbook C's locale in UTF-8.
 #
 # The runner stages it to ~/.cache/playbash-staging/playbash-wrap.py on
 # each host and invokes it via:
 #
-#   ssh host -- 'LC_ALL=C PLAYBASH_REPORT=... PLAYBASH_HOST=... \
+#   ssh host -- 'PLAYBASH_REPORT=... PLAYBASH_HOST=... \
 #                PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... \
 #                exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py \
 #                              ~/.local/bin/playbash-<name>'
@@ -45,7 +35,7 @@
 # `exec` so python becomes the direct child of sshd's session shell with
 # no intermediate bash -c layer that could otherwise absorb a signal.
 
-import os, pty, select, signal, sys, termios, time
+import fcntl, locale, os, pty, select, signal, struct, sys, termios, time
 
 if len(sys.argv) < 2:
     sys.stderr.write("usage: playbash-wrap.py <playbook> [args...]\n")
@@ -90,8 +80,21 @@ try:
 except OSError:
     pass
 
+# C's messages, so that the runner knows a prompt, and C's order, dates, and
+# numbers, so that a playbook reads the same on every host, but in UTF-8,
+# as the runner reads the output: in plain C, ls escapes a name such as
+# résumé.txt. LC_ALL, since the Rust ls on Ubuntu ignores LC_CTYPE.
+os.environ.pop("LANGUAGE", None)
+os.environ["LC_ALL"] = "C.UTF-8"
+try:
+    locale.setlocale(locale.LC_ALL, "")
+except locale.Error:
+    os.environ["LC_ALL"] = "C"
+
 pid, fd = pty.fork()
 if pid == 0:
+    size = [int(os.environ.get(name, 0)) for name in ("LINES", "COLUMNS")]
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("4H", *size, 0, 0))
     # On the pty a pager starts and waits for a key no one sends.
     # GIT_PAGER beats git's core.pager; PAGER covers the rest.
     os.environ["PAGER"] = "cat"
@@ -118,6 +121,8 @@ for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
 
 p = select.poll()
 p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+if sys.platform == "linux":
+    p.register(1, 0)  # POLLHUP and POLLERR come unasked
 
 # Relay stdin, where the runner types the --sudo password, to the PTY
 # master. When stdin is /dev/null (the common non-sudo case), the first
@@ -149,10 +154,9 @@ try:
             events = p.poll(20 if answer else 1000)
         except InterruptedError:
             continue
-        # Probe fd 1 every wake (poll timeout or PTY readable). A
-        # zero-byte write raises EPIPE if the read end is closed but is
-        # a no-op otherwise — gives us reliable parent-disconnect
-        # detection on macOS where poll() doesn't deliver POLLHUP.
+        if any(efd == 1 for efd, _ in events):
+            _kill()
+            break
         try:
             os.write(1, b"")
         except (BrokenPipeError, OSError):
