@@ -713,14 +713,49 @@ terminal "$pb doctor >|'$work/doc.txt'" >/dev/null || true
 check 'a file gets none from a terminal' bash -c 'grep -q "playbash doctor" "$1" && ! grep -q "$2" "$1"' _ "$work/doc.txt" "$esc"
 out=$(kept "$HOME/.local/bin/playbash" log inst loud || true)
 check 'log prints the same lines' test "$(head -3 <<<"$out")" = $'red?plain\ndone\nlast'
-book chatty 'while :; do echo tick; echo tick >>"$HOME/ticks"; sleep 0.1; done'
-(export PATH="$work/hostbin:$PATH" && time_limit "$HOME/.local/bin/playbash" run -N inst chatty 2>|"$work/stderr") | head -2 >/dev/null || true
-sleep 1
-ticks=$(wc -l <"$HOSTS_DIR/inst/ticks")
-sleep 0.5
-check 'a reader that leaves ends the run' test "$(wc -l <"$HOSTS_DIR/inst/ticks")" = "$ticks"
-check 'and says so, with no crash' bash -c 'grep -q "SIGPIPE" "$1" && ! grep -q "node:" "$1"' _ "$work/stderr"
-command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,mute,bit,news,chatty}
+# Six steps, each counted on the host, so a run cut short shows.
+six='rm -f ~/steps; for i in 1 2 3 4 5 6; do echo "step $i"; echo "$i" >>~/steps; sleep 0.2; done'
+book six "$six; exit 3"
+# Runs playbash with a reader that takes one line and quits; its exit status goes to $work/status.
+quitting() {
+  (
+    export PATH="$work/hostbin:$PATH" rc=0
+    time_limit "$HOME/.local/bin/playbash" "$@" 2>|"$work/stderr" || rc=$?
+    echo "$rc" >|"$work/status"
+  ) | head -1 >/dev/null
+}
+went_on() { test "$(cat "$work/status") $(cat "$1/steps" | tr -d '\n')" = "$2 123456"; }
+quitting run -N inst six
+check 'a run goes on when its reader quits, and exits as it would' went_on "$HOSTS_DIR/inst" 3
+check 'and says nothing of it' test ! -s "$work/stderr"
+check 'its log has the rest' has_line "$(playbash log inst six || true)" 'step 6'
+quitting run @self six
+check 'on this machine too' went_on "$HOME" 3
+quitting exec -N inst -- "$six"
+check 'a command goes on as well' went_on "$HOSTS_DIR/inst" 0
+quitting run -N pair six
+check 'and a run on several hosts' went_on "$HOSTS_DIR/bare" 1
+quitting put -N inst "$work/hostbin/ssh" '~/after-quit'
+check 'a transfer ends well' test "$(cat "$work/status")" = 0
+(
+  export PATH="$work/hostbin:$PATH"
+  { time_limit "$HOME/.local/bin/playbash" run -N inst six --report 2>&1 >/dev/null || true; } | head -1 >/dev/null
+)
+check 'with --report, the reader of stderr may quit' test "$(tr -d '\n' <"$HOSTS_DIR/inst/steps")" = 123456
+book late 'head -c 3000000 /dev/zero | tr "\0" a; echo; echo end; echo end >~/late'
+(export PATH="$work/hostbin:$PATH" && time_limit "$HOME/.local/bin/playbash" run -N inst late 2>|"$work/stderr" || true) | sleep 1
+check 'a host that waited for a slow reader goes on when it quits' test -s "$HOSTS_DIR/inst/late"
+book pair2 'echo one; sleep 1; echo two; echo two >>"$STEPS"; sleep 30; echo three >>"$STEPS"'
+command rm -f "$work/steps.log"
+PATH="$work/hostbin:$PATH" STEPS="$work/steps.log" \
+  python3 -c "$own_group" "$HOME/.local/bin/playbash" run -N inst pair2 >| >(head -1 >/dev/null) 2>|"$work/stderr" &
+runner_pid=$!
+rc=0
+wait_step two && sleep 0.5 && kill -INT -- "-$runner_pid" || true
+wait "$runner_pid" || rc=$?
+check 'Ctrl-C still cancels it' test "$rc $(steps)" = '130 two'
+check 'as Ctrl-C' said 'SIGINT received'
+command rm -f "$HOME"/.local/bin/playbash-{loud,parts,bulk,calm,mute,bit,news,six,late,pair2}
 
 printf '=== events keep their text ===\n'
 book tinted 'source "$PLAYBASH_LIBS/playbash.sh"

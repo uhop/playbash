@@ -1,6 +1,7 @@
 // src/output.js — what a run prints: where it goes, its colors, the escapes a
 // host's text may keep, and its lines. The live views in render.js build on it.
 
+import {once} from 'node:events';
 import {createReadStream} from 'node:fs';
 import {StringDecoder} from 'node:string_decoder';
 
@@ -35,17 +36,22 @@ export function showOn(stream) {
 }
 showOn(process.stdout);
 
+// A reader that quits, as `head` does, stops nothing but the printing.
+const left = new Set();
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', err => {
+    if (err.code !== 'EPIPE') throw err;
+    left.add(stream);
+  });
+}
+
 // Print on the display. Returns a promise while its reader is behind, which
-// resolves when there is room again.
+// resolves when there is room again or the reader has quit.
 let behind = null;
+const caughtUp = () => (behind = null);
 export function show(text) {
-  if (display.write(text)) return null;
-  behind ??= new Promise(resolve =>
-    display.once('drain', () => {
-      behind = null;
-      resolve();
-    })
-  );
+  if (left.has(display) || display.write(text)) return null;
+  behind ??= once(display, 'drain').then(caughtUp, caughtUp);
   return behind;
 }
 
@@ -261,6 +267,7 @@ export async function showLog(path, indent) {
   const cleaner = new Cleaner();
   const lines = new FinalLines(indent);
   for await (const chunk of createReadStream(path)) {
+    if (left.has(display)) return;
     const ready = lines.feed(cleaner.feed(chunk));
     if (ready) await show(ready);
   }

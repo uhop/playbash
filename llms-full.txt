@@ -73,7 +73,7 @@ One Ctrl-C interrupts the running section of the host on screen, and its playboo
 
 A live view marks a host that has printed nothing for 30 seconds (`· quiet 95s`). Silence stops a host only when `PLAYBASH_STDIN_WATCH_TIMEOUT=SECONDS` is set, with the status `stuck (idle)`; there is no limit by default.
 
-Everything a run prints goes to stdout, the summary included; stderr holds only playbash's own errors. With `--report`, stdout holds the report and the summary goes to stderr. In a file or a pipe the output is plain text: no colors or other escapes, and a progress bar's last state only. It is not an exact copy of a command's output, since a host's command runs on a terminal that joins its stderr with its stdout; copy files with `get`. A reader that quits (`| head`) cancels the run. `NO_COLOR` or `PLAYBASH_NO_COLOR`, with any value, turns colors off on a terminal.
+Everything a run prints goes to stdout, the summary included; stderr holds only playbash's own errors. With `--report`, stdout holds the report and the summary goes to stderr. In a file or a pipe the output is plain text: no colors or other escapes, and a progress bar's last state only. It is not an exact copy of a command's output, since a host's command runs on a terminal that joins its stderr with its stdout; copy files with `get`. A reader that quits (`| head`) doesn't stop the run: its log has the rest, and Ctrl-C cancels it. `NO_COLOR` or `PLAYBASH_NO_COLOR`, with any value, turns colors off on a terminal.
 
 ## On each target
 

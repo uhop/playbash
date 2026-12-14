@@ -248,12 +248,6 @@ process.on('SIGINT', () => {
   cancelAll('SIGINT');
 });
 for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => cancelAll(sig));
-// The reader of our output left: the terminal's closing in another form.
-process.stdout.on('error', err => {
-  if (err.code !== 'EPIPE') throw err;
-  if (ACTIVE_CHILDREN.size > 0) cancelAll('SIGPIPE');
-  else if (!cleaningUp) process.exit();
-});
 
 function cancelAll(sig) {
   if (cleaningUp) return;

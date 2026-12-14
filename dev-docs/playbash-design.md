@@ -796,7 +796,10 @@ audit found or Eugene's ruling on it:
   not taken, all past 64 KiB for a slow reader.
 - **The host waits for the reader.** While the display is behind, the host's stream is paused, so
   memory stays flat, and the silence watchdog doesn't count that time.
-- **A reader that leaves cancels the run,** as a closed terminal does.
+- **A reader that quits stops only the printing** (Eugene, 2026-12-14). The run finishes, its log
+  has the rest, and Ctrl-C or a closed terminal still cancels. 4.1.0 cancelled a run on one host and
+  not one on several: Node learns of a closed pipe only when it writes to it, and a run on several
+  hosts prints nothing until its summary.
 - **`exec` on several hosts reads each host's output back from its log** for the summary, so it
   isn't held in memory.
 
