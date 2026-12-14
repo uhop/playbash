@@ -22,6 +22,7 @@
 
 : "${PLAYBASH_LIBS:=$HOME/.cache/playbash-staging}"
 : "${PLAYBASH_STEP:=}"
+: "${PLAYBASH_SECTION:=}"
 
 _playbash_report_broken=
 
@@ -185,6 +186,9 @@ playbash_step() {
 # script's last command to print the summary and propagate non-zero exit
 # when any section failed.
 #
+# A section that CMD runs, in this script or in one it starts, goes by its
+# full name, OUTER/NAME: $PLAYBASH_SECTION carries OUTER to it.
+#
 # The subshell inherits the parent's set-options, functions, and env
 # vars; modifications inside it (variables, traps) don't leak back.
 #
@@ -194,8 +198,10 @@ playbash_step() {
 _PLAYBASH_FAILED_SECTIONS=()
 
 playbash_section() {
-  local name=$1; shift
+  local outer=$PLAYBASH_SECTION
+  local name=${outer:+$outer/}$1; shift
   local prev_step=$PLAYBASH_STEP
+  export PLAYBASH_SECTION=$name
   playbash_step "$name"
 
   # Bash gotcha: a subshell invoked via `() || rc=$?` runs in a context
@@ -216,11 +222,12 @@ playbash_section() {
 
   if [ $rc -eq 130 ]; then
     _PLAYBASH_FAILED_SECTIONS+=("$name")
-    playbash_warn "section interrupted" --target "$name"
+    playbash_warn "interrupted" --kind section --target "$name"
   elif [ $rc -ne 0 ]; then
     _PLAYBASH_FAILED_SECTIONS+=("$name")
-    playbash_warn "section failed (exit $rc)" --target "$name"
+    playbash_warn "failed (exit $rc)" --kind section --target "$name"
   fi
+  export PLAYBASH_SECTION=$outer
   PLAYBASH_STEP=$prev_step
   export PLAYBASH_STEP
   return 0
@@ -264,7 +271,7 @@ playbash_local() {
 
   if [ $rc -ne 0 ]; then
     _PLAYBASH_FAILED_SECTIONS+=(local)
-    playbash_warn "local additions failed (exit $rc)" --target "$file"
+    playbash_warn "local additions failed (exit $rc)" --kind section --target "$file"
   fi
   return 0
 }
@@ -272,13 +279,15 @@ playbash_local() {
 # Print final section summary. Returns 0 if no failures, 1 otherwise.
 # Suitable as the last line of a playbook — the non-zero exit signals
 # upstream that at least one section failed, while letting all other
-# sections run to completion.
+# sections run to completion. The event names the section this script runs
+# in, whose own failure the runner then leaves out as already told.
 playbash_section_report() {
   if (( ${#_PLAYBASH_FAILED_SECTIONS[@]} == 0 )); then
     return 0
   fi
-  _playbash_emit error \
-    "section failures: ${_PLAYBASH_FAILED_SECTIONS[*]}" --kind summary
+  local list
+  list=$(printf ', %s' "${_PLAYBASH_FAILED_SECTIONS[@]}")
+  _playbash_emit error "section failures: ${list:2}" --kind summary --target "$PLAYBASH_SECTION"
   return 1
 }
 

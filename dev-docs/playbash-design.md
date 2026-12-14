@@ -343,11 +343,11 @@ limits:
   since then a run stages its own wrapper before it starts, and only an `exec`, whose staging trusts
   this machine's cache, can meet an older one another machine's playbash staged.
 - **The playbook side.** `playbash.sh` traps SIGINT in the playbook's shell. A section's subshell
-  resets the trap and dies with exit 130, which `playbash_section` reports as `section interrupted`.
-  The shell runs the trap after the subshell exits and goes on to the next section. Run directly,
-  two presses within 2 seconds end the playbook: the trap sends SIGTERM to its process group,
-  because signals that arrive together run a trap once. Under the runner (`PLAYBASH_HOST` set), the
-  runner owns the second press, so every SIGINT interrupts one section.
+  resets the trap and dies with exit 130, which `playbash_section` reports as `interrupted`. The
+  shell runs the trap after the subshell exits and goes on to the next section. Run directly, two
+  presses within 2 seconds end the playbook: the trap sends SIGTERM to its process group, because
+  signals that arrive together run a trap once. Under the runner (`PLAYBASH_HOST` set), the runner
+  owns the second press, so every SIGINT interrupts one section.
 - **Limits.** A program that handles SIGINT itself, such as a package manager in the middle of an
   install, decides what an interrupt means for it. A top-level command outside a section and outside
   an `if` that dies of SIGINT still ends the playbook through `set -e`.
@@ -566,6 +566,7 @@ Optional fields:
 | field    | type   | meaning                                                                |
 | -------- | ------ | ---------------------------------------------------------------------- |
 | `kind`   | string | required for `action`; e.g. `reboot`, `restart-service`, `manual-step` |
+|          |        | the helper's own: `section`, a failed one; `summary`, a list of them   |
 | `target` | string | what the event is about (service name, file path, package, ...)        |
 | `data`   | object | free-form structured payload (e.g. `{"packages": 12}`)                 |
 | `step`   | string | playbook-defined step label, for grouping in the summary               |
@@ -598,6 +599,10 @@ playbash_section services dcms daily      # a heading, then a step in a subshell
 playbash_local                            # this host's additions, if it has any (below)
 playbash_section_report                   # last line: a summary, and exit 1 if a section failed
 ```
+
+A section inside another goes by its full name, `OUTER/NAME`. `playbash_section` exports the name of
+the section that runs as `PLAYBASH_SECTION`, so the name reaches a script with sections of its own:
+the dotfiles' daily runs `dcm` as `docker`, and its stacks are `docker/media` and `docker/monitor`.
 
 A section's heading is a blank line and its name; a package step's command line is the command as it
 runs. Both go to stdout through `_playbash_show`, bold cyan when stdout is a terminal (Eugene,
@@ -714,6 +719,24 @@ An event is a host's text, so `parseSidecar` drops its escapes and control chara
 line that isn't an event: an unknown level, or no message. The helper escapes every control
 character in its JSON, so a message taken from a tool's colored output arrives; until 4.1.0 such a
 line wasn't valid JSON, and the event was lost.
+
+### A failed section shows once
+
+Eugene, 2026-12-14, on a failed run of two Docker stacks: the summary named five things (`media`,
+`monitor`, `services`, `media monitor`, and `services` again), and none said Docker. Each failure
+came from three places: the section's own warning, the list its script ends with, and the outer
+section, which failed because the script did.
+
+Each failed section is a `warn` of kind `section` whose target is its full name.
+`playbash_section_report` emits the list as an `error` of kind `summary`, whose target is the
+section the script runs in. The runner shows no `summary` event, and leaves out the `section` event
+that a `summary` event names. An outer section whose script stopped before its report has no such
+list, so it shows: that failure is its own. A script run by hand prints every event, the list
+included.
+
+Under a failed host, the summary prints `playbash log HOST PLAYBOOK` and the log's path. The command
+opens the latest log of its kind, so after a rerun only the path leads to the failed run. The
+playbook is in the command because an `exec` writes its log beside the others of its host.
 
 ## Live output rendering
 

@@ -863,12 +863,7 @@ async function runHostSingle({
     // Tail (last few non-blank output lines) gives the user the
     // actionable bit without making them open the log file.
     renderFailureTail(summary.tail);
-    // Log path only on failure — when the run is fine, you don't reach
-    // for the log; when it failed, you do. `playbash log` finds any past
-    // run regardless. A failed push ran nothing and has none.
-    if (summary.logPath) {
-      show(`  ${COLOR.dim}↳ ${summary.logPath}${COLOR.reset}\n`);
-    }
+    showWayToLog(hostName, playbook, summary.logPath);
   }
 
   if (report) {
@@ -904,6 +899,13 @@ function renderFailureTail(tail) {
     if (truncated.length > max) truncated = truncated.slice(0, max - 1) + '…';
     show(`${COLOR.dim}${indent}${truncated}${COLOR.reset}\n`);
   }
+}
+
+// Where a failed run's log is. The command opens the latest log of its kind,
+// so the path stays right after a rerun. A failed push ran nothing and has none.
+function showWayToLog(hostName, playbook, logPath) {
+  if (!logPath) return;
+  show(`  ${COLOR.dim}↳ playbash log ${hostName} ${playbook}\n    ${logPath}${COLOR.reset}\n`);
 }
 
 // --- shared utilities ---
@@ -1275,17 +1277,13 @@ async function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput
       }
       if (slot.logPath) await showLog(slot.logPath, '  ');
       if (slot.state !== 'ok' && !slot.isOffline && slot.statusWord !== 'skipped') {
-        if (slot.logPath) {
-          show(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
-        }
+        showWayToLog(slot.name, logLabel, slot.logPath);
       }
     } else {
       renderSummary(slot.events, {verbose});
       if (slot.state !== 'ok') {
         renderFailureTail(slot.tail);
-        if (slot.logPath) {
-          show(`  ${COLOR.dim}↳ ${slot.logPath}${COLOR.reset}\n`);
-        }
+        showWayToLog(slot.name, logLabel, slot.logPath);
       }
     }
   }

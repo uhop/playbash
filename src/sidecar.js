@@ -31,7 +31,17 @@ export function parseSidecar(text, hostName) {
         `playbash: ignoring malformed sidecar line (${hostName}): ${safe(line)}\n`
       );
   }
-  return events;
+  return eachFailureOnce(events);
+}
+
+const isFailedSection = ev => ev.level === 'warn' && ev.kind === 'section';
+const isFailureList = ev => ev.level === 'error' && ev.kind === 'summary';
+
+// A script's list of its failed sections repeats their own events, and the
+// section the script ran in failed only because of them.
+function eachFailureOnce(events) {
+  const told = new Set(events.filter(isFailureList).map(ev => ev.target));
+  return events.filter(ev => !isFailureList(ev) && !(isFailedSection(ev) && told.has(ev.target)));
 }
 
 const keyOf = (...parts) => parts.map(part => part ?? '').join('\t');
@@ -103,25 +113,17 @@ export function renderAggregated(aggregated) {
 // for piping to sendmail or other notification channels. Returns an empty
 // string when there is nothing to report (clean run, no actionable events).
 
-// Filter events to only actionable levels (action, error, and optionally warn).
 function actionableEvents(events) {
-  return events.filter(ev => ev.level === 'action' || ev.level === 'error');
+  return events.filter(ev => ev.level === 'action' || ev.level === 'error' || isFailedSection(ev));
 }
 
 // Format a single host's actionable events as plain-text lines.
 function formatHostEvents(events) {
-  const lines = [];
-  for (const ev of events) {
-    if (ev.level === 'action') {
-      const kind = ev.kind || 'unknown';
-      const target = ev.target ? ` [${ev.target}]` : '';
-      lines.push(`  ${kind}${target} - ${ev.msg}`);
-    } else if (ev.level === 'error') {
-      const target = ev.target ? ` [${ev.target}]` : '';
-      lines.push(`  error${target} - ${ev.msg}`);
-    }
-  }
-  return lines;
+  return events.map(ev => {
+    const kind = ev.level === 'error' ? 'error' : ev.kind || 'unknown';
+    const target = ev.target ? ` [${ev.target}]` : '';
+    return `  ${kind}${target} - ${ev.msg}`;
+  });
 }
 
 // Single-host plain-text report.

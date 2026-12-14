@@ -93,8 +93,8 @@ set -euCo pipefail
 source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
 ```
 
-- `playbash_section NAME COMMAND [ARGS...]`: print a blank line and NAME on stdout as a heading, then run COMMAND (a function or an executable) in a subshell with `set -e` on. A failure is recorded under NAME and the playbook goes on.
-- `playbash_section_report`: record the failed sections as one `error` event and return 1 when any failed. Make it the playbook's last command.
+- `playbash_section NAME COMMAND [ARGS...]`: print a blank line and NAME on stdout as a heading, then run COMMAND (a function or an executable) in a subshell with `set -e` on. A failure is recorded under NAME and the playbook goes on. A section that COMMAND runs, also in a script it starts, goes by its full name, `OUTER/NAME`, in its heading and in the summary.
+- `playbash_section_report`: record the failed sections as one `error` event and return 1 when any failed. Make it the playbook's last command, and the last command of a script with sections that a section runs: the summary then lists that script's failed sections and leaves out the outer one.
 - `playbash_section_reset`: forget the failures recorded so far.
 - `playbash_step NAME`: label the events that follow (`$PLAYBASH_STEP`); `playbash_section` sets it.
 - `playbash_info MESSAGE [--target WHAT]`: a progress note, shown by `debug`.
@@ -140,8 +140,8 @@ Each line of `$PLAYBASH_REPORT` is a JSON object:
 - `ts`: ISO 8601 timestamp.
 - `level`: `info`, `warn`, `action`, or `error`.
 - `msg`: the message.
-- `kind`: for `action`: `reboot`, or another label of the playbook's choosing.
+- `kind`: for `action`: `reboot`, or another label of the playbook's choosing. The helper sets `section` on a failed section's `warn`, and `summary` on the `error` of `playbash_section_report`.
 - `target`: what the event is about.
 - `step`: the step label at the time.
 
-The runner reads the file after the playbook exits, shows each host's events, and prints what two or more hosts share as one line: an action by its kind and target, a warning by its target and text.
+The runner reads the file after the playbook exits, shows each host's events, and prints what two or more hosts share as one line: an action by its kind and target, a warning by its target and text. It shows a failed section once: not the `summary` event that repeats it, nor the outer section such an event names. Under a failed host it prints the command that opens the log, `playbash log HOST PLAYBOOK`, and the log's path.

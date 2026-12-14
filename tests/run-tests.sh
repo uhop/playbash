@@ -240,6 +240,7 @@ printf '%s\n' 'false' 'echo after >>"$STEPS"' 'false' >|"$local_dir/daily.sh"
 check 'a bare failing command does not stop the playbook' test "$(run_playbook playbash-daily)" = 1
 check 'nor the file' test "$(steps)" = first,after,last
 check 'and counts as the section local' event 'section failures: local'
+check 'which the summary can show' event '"msg":"local additions failed (exit 1)","kind":"section"'
 printf '%s\n' 'playbash_section extra sh -c "echo extra >>\"$STEPS\""' >|"$local_dir/check-disk.sh"
 make_playbook check-disk.sh
 run_playbook check-disk.sh >/dev/null
@@ -483,14 +484,14 @@ press_at() {
 }
 check 'one press fails only the running section' test "$(press_at one)" = 1
 check 'and the rest of the playbook runs' test "$(steps)" = one,two,three
-check 'the section is reported as interrupted' event '"msg":"section interrupted","target":"one"'
+check 'the section is reported as interrupted' event '"msg":"interrupted","kind":"section","target":"one"'
 check 'and counts as a failure' event 'section failures: one'
 check 'a second press within 2 s ends a direct run' test "$(SLOW_TWO=30 press_at one two)" = 143
 check 'before the next section' test "$(steps)" = one,two
 check 'under the runner each press interrupts one section' \
   test "$(PLAYBASH_HOST=h SLOW_TWO=30 press_at one two)" = 1
 check 'and the playbook goes on' test "$(steps)" = one,two,three
-check 'both are counted' event 'section failures: one two'
+check 'both are counted' event 'section failures: one, two'
 
 wrapper="$libs/playbash-wrap.py"
 check 'without a request the wrapper announces only its pid' \
@@ -518,7 +519,7 @@ rc=0
 wait_step one && kill -USR1 "$wrap_pid"
 wait "$wrap_pid" || rc=$?
 check 'SIGUSR1 to the wrapper interrupts the running section' test "$rc" = 1
-check 'the playbook reports it' event '"msg":"section interrupted","target":"one"'
+check 'the playbook reports it' event '"msg":"interrupted","kind":"section","target":"one"'
 check 'and goes on' test "$(steps)" = one,two,three
 check 'the pid line came first' test "$(head -1 "$work/wrap.out")" = "__playbash_wrap_pid $wrap_pid int"
 
@@ -750,6 +751,49 @@ check 'without its escapes' bash -c '! grep -q "$(printf "\033")" "$1"' _ "$work
 check 'under bash 3.2 too, where a Mac has it' bash -c \
   'env -u PLAYBASH_REPORT true; r=$1/r32; PLAYBASH_LIBS=$2 PLAYBASH_REPORT=$r /bin/bash -c "source \"\$PLAYBASH_LIBS/playbash.sh\"; playbash_warn \"\$(printf \"a\\033[1mb\\tc\")\"" && grep -qF "a\\u001b[1mb\\tc" "$r"' _ "$work" "$libs"
 command rm -f "$HOME"/.local/bin/playbash-{tinted,differ,odd}
+
+printf '=== a section inside a section ===\n'
+# `inner` is a script of its own with sections, as a maintenance command that a playbook runs.
+printf '%s\n' '#!/usr/bin/env bash' 'source "$PLAYBASH_LIBS/playbash.sh"' \
+  'playbash_section web sh -c "echo pulling web; echo no route to web; exit 1"' \
+  'playbash_section db true' \
+  'playbash_section mail sh -c "echo pulling mail; exit 7"' \
+  '[ -z "${CRASH-}" ] || exit 5' \
+  'playbash_section_report' >|"$work/inner"
+chmod +x "$work/inner"
+book nested "source \"\$PLAYBASH_LIBS/playbash.sh\"
+playbash_section docker '$work/inner'
+playbash_section apt sh -c 'echo E: no such host; exit 100'
+playbash_section last echo all is well
+playbash_section_report"
+nested=$'  ⚠ docker/web · failed (exit 1)\n  ⚠ docker/mail · failed (exit 7)\n  ⚠ apt · failed (exit 100)'
+out=$(on_hosts run inst nested || true)
+check 'a failed section shows its full name, once' test "$(grep -E '^  [⚠✖]' <<<"$out")" = "$nested"
+check 'its heading has the full name too' has_line "$out" 'docker/web'
+check 'one that stands alone keeps its own' has_line "$out" 'last'
+check 'an outer section that stopped on its own is listed too' \
+  has_line "$(CRASH=1 on_hosts run inst nested || true)" '  ⚠ docker · failed (exit 5)'
+out=$(on_hosts run inst nested --report || true)
+check 'the report lists each failed section once' \
+  test "$(grep -E '^  [a-z]+ ' <<<"$out")" = $'  section [docker/web] - failed (exit 1)\n  section [docker/mail] - failed (exit 7)\n  section [apt] - failed (exit 100)'
+book kinds 'source "$PLAYBASH_LIBS/playbash.sh"; playbash_action summary "read the summary"; playbash_action section "fix it"'
+out=$(on_hosts run inst kinds || true)
+check 'an action of any kind stays' test "$(grep -c '⏵' <<<"$out")" = 2
+command rm -f "$HOME/.local/bin/playbash-kinds"
+out=$(PLAYBASH_LIBS="$libs" "$work/inner" 2>&1 || true)
+check 'run by hand, a script lists its own names' \
+  has_line "$out" 'ERROR  summary section failures: web, mail'
+
+printf '=== the way to the log ===\n'
+out=$(on_hosts run inst nested || true)
+check 'a failed run prints the command that opens its log' has_line "$out" '  ↳ playbash log inst nested'
+check 'and the path, which a later run does not change' matches "$out" "^    $HOME/.cache/playbash/runs/inst/nested/[^/]+\.log\$"
+check 'the command opens that log' matches "$(playbash log inst nested)" '^E: no such host$'
+out=$(on_hosts run pair nested || true)
+check 'so does each host of several' has_line "$out" '  ↳ playbash log bare nested'
+on_hosts exec pair -- 'exit 3' >/dev/null || true
+check 'and a failed exec' showed '  ↳ playbash log inst exec'
+command rm -f "$HOME/.local/bin/playbash-nested"
 
 printf '=== package-manager steps ===\n'
 # Stub managers and a stub sudo log each command line; PATH holds them and the
