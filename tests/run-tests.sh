@@ -784,6 +784,49 @@ out=$(PLAYBASH_LIBS="$libs" "$work/inner" 2>&1 || true)
 check 'run by hand, a script lists its own names' \
   has_line "$out" 'ERROR  summary section failures: web, mail'
 
+printf '=== the last lines of a failed section ===\n'
+# under NAME: the … lines that follow the failure of section $2 in the output $1
+under() { awk -v head="  ⚠ $2 · " 'index($0, head) == 1 { on = 1; next } !/^    … / { on = 0 } on' <<<"$1"; }
+out=$(on_hosts run inst nested || true)
+check 'each failed section shows its own last two' test "$(under "$out" docker/web)" = $'    … pulling web\n    … no route to web'
+check 'never a line from before it' test "$(under "$out" docker/mail)" = '    … pulling mail'
+check 'in place of the last lines of the run' bash -c '! grep -q "all is well$" <<<"$(grep … <<<"$1")"' _ "$out"
+long=$(printf 'x%.0s' {1..300})
+book lines "source \"\$PLAYBASH_LIBS/playbash.sh\"
+playbash_section same sh -c 'echo before; echo no space left; echo; echo no space left; exit 1'
+playbash_section silent false
+playbash_section long sh -c 'echo $long; printf \"\\033[31mred\\033[0m, no newline\"; exit 1'
+playbash_section file sh -c 'echo into a file; exit 1' >\"\$HOME/section.out\"
+echo outside every section
+playbash_section_report"
+out=$(on_hosts run inst lines || true)
+check 'a line said twice shows once' test "$(under "$out" same)" = '    … no space left'
+check 'a section that printed nothing shows nothing' test -z "$(under "$out" silent)"
+check 'a long line is whole, and the last needs no newline' test "$(under "$out" long)" = "    … $long"$'\n    … red, no newline'
+check 'a section redirected to a file leaves only text there' \
+  test "$(<"$HOSTS_DIR/inst/section.out")" = $'\nfile\ninto a file'
+check 'the marks reach neither the screen' bash -c '! grep -q 7273 "$1"' _ "$work/stdout"
+check 'nor the log as shown' bash -c '! grep -q 7273 <<<"$1"' _ "$(playbash log inst lines)"
+out=$(on_hosts run pair lines || true)
+check 'several hosts show them too' test "$(grep -c '^    … no space left$' <<<"$out")" = 2
+book slowmark 'source "$PLAYBASH_LIBS/playbash.sh"
+printf "\033]72"; sleep 0.3; printf "73;start\007"; echo the reason; printf "\033]7273;failed;split"; sleep 0.3; printf "\007"
+playbash_warn "failed (exit 1)" --kind section --target split; exit 1'
+check 'a mark that arrives in two chunks is read whole' \
+  test "$(under "$(on_hosts run inst slowmark || true)" split)" = '    … the reason'
+book dies 'source "$PLAYBASH_LIBS/playbash.sh"; echo no disk; exit 4'
+check 'a playbook that stops outside a section shows the last lines of the run' \
+  has_line "$(on_hosts run inst dies || true)" '  … no disk'
+book stops 'source "$PLAYBASH_LIBS/playbash.sh"; playbash_section one sh -c "echo broken; exit 1"; echo no such folder; exit 4'
+out=$(on_hosts run inst stops || true)
+check 'also after a section that failed' has_line "$out" '  … no such folder'
+check 'which keeps its own' test "$(under "$out" one)" = '    … broken'
+book asks 'source "$PLAYBASH_LIBS/playbash.sh"; playbash_section one sh -c "echo broken; exit 1"; echo "[sudo] password for me: "; sleep 20'
+out=$(on_hosts run inst asks || true)
+check 'so does one stopped at a password prompt' has_line "$out" '  … [sudo] password for me:'
+check 'beside its failed section' test "$(under "$out" one)" = '    … broken'
+command rm -f "$HOME"/.local/bin/playbash-{lines,slowmark,dies,stops,asks}
+
 printf '=== the way to the log ===\n'
 out=$(on_hosts run inst nested || true)
 check 'a failed run prints the command that opens its log' has_line "$out" '  ↳ playbash log inst nested'

@@ -734,6 +734,24 @@ that a `summary` event names. An outer section whose script stopped before its r
 list, so it shows: that failure is its own. A script run by hand prints every event, the list
 included.
 
+Under each failed section, the summary shows the last two lines that the section printed. Eugene
+asked for the reason beside the name: until then a failed host showed the last lines of its whole
+run, which came from whatever section ran last. Two lines, because one isn't enough. Of ten failed
+package steps found in 947 daily and weekly logs (2026-12-14), the last line alone gave the reason
+for five, and the last two lines for nine; Homebrew ends a failed download with `HTTP status: 000`
+under the line that explains it. A line said twice shows once, as Docker Compose prints its error
+twice.
+
+The runner sees one stream of output, so the helper marks it. `_playbash_mark` prints
+`ESC ] 7273 ; start BEL` after a section's heading and `ESC ] 7273 ; failed;NAME BEL` after a
+failure, an OSC sequence of no known meaning that terminals ignore. `Cleaner.parts` cuts the output
+at the marks, and the marks stay out of the live view and `playbash log`. The helper prints them
+only under the runner and only when stdout is a terminal, so a section redirected to a file keeps
+clean text there. An `@self` run has no terminal and no marks, and shows the last lines of the run.
+
+The last lines of the run also show when a playbook stopped before its `playbash_section_report`,
+such as at a password prompt: the reason is then outside the sections that failed.
+
 Under a failed host, the summary prints `playbash log HOST PLAYBOOK` and the log's path. The command
 opens the latest log of its kind, so after a rerun only the path leads to the failed run. The
 playbook is in the command because an `exec` writes its log beside the others of its host.

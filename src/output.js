@@ -69,6 +69,8 @@ const ESCAPE_RE =
 // One that the text ends inside of.
 const PARTIAL_RE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?|[PX^_][^\x1b]*\x1b?|[ -/]*)$/;
 const COLOR_RE = /^\x1b\[[0-9;:]*m$/;
+// What `_playbash_mark` in playbash.sh prints.
+const MARK_RE = /\x1b\]7273;([^\x07\x1b]*)\x07/;
 // An ESC that starts nothing, and the one-character forms of the above.
 const STRAY_RE = /\x1b(?!\[[0-9;:]*m)|[\x80-\x9f]/g;
 
@@ -88,12 +90,25 @@ export class Cleaner {
     this.held = '';
   }
   feed(chunk) {
+    return this.clean(this.whole(chunk));
+  }
+  // The same text, cut where the helper marked a section: text at the even
+  // indexes, what each mark says at the odd ones.
+  parts(chunk) {
+    return this.whole(chunk)
+      .split(MARK_RE)
+      .map((part, i) => (i % 2 ? part : this.clean(part)));
+  }
+  whole(chunk) {
     let text = this.held + this.decoder.write(chunk);
     const at = text.search(PARTIAL_RE);
     this.held = at < 0 ? '' : text.slice(at);
     if (at >= 0) text = text.slice(0, at);
     // Still inside it, so its opening is enough to drop the rest.
     if (this.held.length > HELD_MAX) this.held = this.held.slice(0, 2);
+    return text;
+  }
+  clean(text) {
     return text
       .replace(ESCAPE_RE, escape => (this.keepColors && COLOR_RE.test(escape) ? escape : ''))
       .replace(STRAY_RE, '');

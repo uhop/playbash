@@ -31,7 +31,7 @@ export function parseSidecar(text, hostName) {
         `playbash: ignoring malformed sidecar line (${hostName}): ${safe(line)}\n`
       );
   }
-  return eachFailureOnce(events);
+  return events;
 }
 
 const isFailedSection = ev => ev.level === 'warn' && ev.kind === 'section';
@@ -39,10 +39,22 @@ const isFailureList = ev => ev.level === 'error' && ev.kind === 'summary';
 
 // A script's list of its failed sections repeats their own events, and the
 // section the script ran in failed only because of them.
-function eachFailureOnce(events) {
+// `lastLines` maps a section's name to the last lines it printed. `explained`:
+// the playbook got to its own list, and a section in it shows why.
+export function eachFailureOnce(events, lastLines) {
   const told = new Set(events.filter(isFailureList).map(ev => ev.target));
-  return events.filter(ev => !isFailureList(ev) && !(isFailedSection(ev) && told.has(ev.target)));
+  const rest = events.filter(
+    ev => !isFailureList(ev) && !(isFailedSection(ev) && told.has(ev.target))
+  );
+  for (const ev of rest) {
+    if (isFailedSection(ev)) ev.lines = lastLines.get(ev.target);
+  }
+  return {events: rest, explained: told.has(undefined) && rest.some(ev => ev.lines?.length > 0)};
 }
+
+// Whole on most lines: a reason often stands at the end, as after a long URL.
+const LINE_MAX = 500;
+const shorten = line => (line.length > LINE_MAX ? `${line.slice(0, LINE_MAX - 1)}…` : line);
 
 const keyOf = (...parts) => parts.map(part => part ?? '').join('\t');
 const dot = () => `${COLOR.dim}·${COLOR.reset}`;
@@ -62,6 +74,9 @@ export function renderSummary(events, {verbose}) {
   }
   for (const ev of of('warn')) {
     show(`  ${COLOR.orange}⚠${COLOR.reset} ${about(ev.target)}${ev.msg}\n`);
+    for (const line of ev.lines ?? []) {
+      show(`${COLOR.dim}    … ${shorten(safe(line))}${COLOR.reset}\n`);
+    }
   }
   for (const ev of of('error')) {
     show(`  ${COLOR.red}✖${COLOR.reset} ${about(ev.target)}${ev.msg}\n`);

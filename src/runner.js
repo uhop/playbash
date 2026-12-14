@@ -56,6 +56,7 @@ import {
   aggregateEvents,
   formatPlainFanoutReport,
   formatPlainReport,
+  eachFailureOnce,
   parseSidecar,
   renderAggregated,
   renderSummary
@@ -424,6 +425,8 @@ const STDIN_PROMPT_RE =
 const STDIN_RECENT_BUF_MAX = 4096; // bytes of sliding window for regex
 const STDIN_KILL_GRACE_MS = 5000; // SIGTERM → SIGKILL grace period
 const TAIL_MAX_LINES = 3; // last N non-blank lines kept for failure context
+const SECTION_MAX_LINES = 2; // the same for each failed section
+const FAILED_SECTIONS_MAX = 100; // past these, a failed section shows no lines
 
 // Seconds of silence that stop a host; none unless set, since a backup or a
 // build can be silent for any time. The live views show the silence.
@@ -469,12 +472,29 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
 
   // The last non-blank lines of both streams, shown when the run fails.
   const tail = [];
-  const keepTail = line => {
-    if (!line.trim()) return;
-    tail.push(line.trim());
-    if (tail.length > TAIL_MAX_LINES) tail.shift();
+  let sectionTail = [];
+  const keep = (lines, line, max) => {
+    lines.push(line);
+    if (lines.length > max) lines.shift();
+  };
+  const keepTail = text => {
+    const line = text.trim();
+    if (!line) return;
+    keep(tail, line, TAIL_MAX_LINES);
+    keep(sectionTail, line, SECTION_MAX_LINES);
   };
   const tails = [new Lines(keepTail), new Lines(keepTail)];
+
+  // Section name → its last lines, set when the helper marks its failure.
+  const failedSections = new Map();
+  const takeMark = mark => {
+    tails[0].end();
+    const failed = mark.match(/^failed;(.*)$/s);
+    if (failed && failedSections.size < FAILED_SECTIONS_MAX) {
+      failedSections.set(failed[1], [...new Set(sectionTail)]);
+    }
+    sectionTail = [];
+  };
 
   let noExec = false;
   let result;
@@ -635,10 +655,13 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       const take = (chunk, cleaner, lines) => {
         log.write(chunk);
         lastChunkAt = Date.now();
-        const text = cleaner.feed(chunk);
-        const bare = stripAnsi(text);
-        lines.feed(bare);
-        checkForStuck(bare);
+        let text = '';
+        cleaner.parts(chunk).forEach((part, i) => {
+          if (i % 2) return takeMark(part);
+          text += part;
+          lines.feed(stripAnsi(part));
+        });
+        checkForStuck(stripAnsi(text));
         return text;
       };
       const outCleaner = new Cleaner();
@@ -684,10 +707,11 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
   for (const lines of tails) lines.end();
 
   let events = [];
+  let explained = false;
   if (!noExec) {
     try {
       const text = await getSidecarText();
-      events = parseSidecar(text, hostName);
+      ({events, explained} = eachFailureOnce(parseSidecar(text, hostName), failedSections));
     } catch (err) {
       process.stderr.write(`playbash: failed to fetch sidecar for ${hostName}: ${err.message}\n`);
     }
@@ -748,7 +772,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
     statusWord,
     stuckReason,
     noExec,
-    tail
+    tail: explained ? [] : tail
   };
 }
 
@@ -860,8 +884,6 @@ async function runHostSingle({
   );
   renderSummary(summary.events, {verbose});
   if (!summary.ok) {
-    // Tail (last few non-blank output lines) gives the user the
-    // actionable bit without making them open the log file.
     renderFailureTail(summary.tail);
     showWayToLog(hostName, playbook, summary.logPath);
   }
@@ -887,7 +909,7 @@ async function runHostSingle({
 }
 
 // Render the captured tail of output (last few non-blank lines) under a
-// failed host's status line. Truncates each line to terminal width minus
+// failed host's status line, unless its failed sections show theirs. Truncates each line to terminal width minus
 // the indent so it doesn't wrap and break the surrounding layout.
 function renderFailureTail(tail) {
   if (!tail || tail.length === 0) return;

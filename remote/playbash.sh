@@ -56,6 +56,14 @@ _playbash_show() {
   fi
 }
 
+# Marks a section's start, and a failed one's end, in a run's output, so the
+# summary can show its last lines. Terminals ignore an OSC they don't know.
+_playbash_mark() {
+  if [ -n "${PLAYBASH_HOST:-}" ] && [ -t 1 ]; then
+    printf '\033]7273;%s\007' "$1"
+  fi
+}
+
 if _playbash_colors 2; then
   _playbash_c_reset=$'\033[0m'
   _playbash_c_dim=$'\033[2m'
@@ -216,8 +224,10 @@ playbash_section() {
   set +e
   printf '\n'
   _playbash_show "$name"
+  _playbash_mark start
   ( set -e; "$@" )
   rc=$?
+  [ $rc -eq 0 ] || _playbash_mark "failed;$name"
   [ -n "$prev_e" ] && set -e
 
   if [ $rc -eq 130 ]; then
