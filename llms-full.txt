@@ -63,7 +63,7 @@ Options:
 
 - `-n, --lines N`: live output lines (default 5; `exec` defaults to 0).
 - `-p, --parallel N`: hosts at a time (default 0, all).
-- `--sudo`: prompt once for a password and type it into each host's `sudo` or `doas` prompt. Without it, a host that asks for a password stops with `needs sudo`.
+- `--sudo`: prompt once for a password and type it at every `sudo` or `doas` prompt of each host. Text that only looks like a prompt gets no password, since the wrapper passes it on only while echo is off. A refused password stops the host with `wrong password`. Without it, a host that asks for a password stops with `needs sudo`.
 - `--report`: print a plain-text summary of the actionable events on stdout (`run`, `push`).
 - `-N, --no-precheck`: skip the reach check before the run.
 

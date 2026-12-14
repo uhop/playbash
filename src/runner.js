@@ -385,8 +385,16 @@ function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
 //   - `sudo: a terminal is required` — macOS sudo's "no tty" error
 //     (different from a prompt, but means the same thing for us:
 //     this host needs interactive sudo and we can't help here)
-const STDIN_PROMPT_RE =
-  /(?:\[sudo[^\]]*\]\s*[Pp]assword|^doas\s*\([^)]*\)\s*password|^Password:\s*$|Sorry, try again|sudo: a terminal is required)/m;
+// All but the last two wait for an answer, which --sudo gives.
+const PASSWORD_PROMPT_RE =
+  /\[sudo[^\]]*\]\s*[Pp]assword|^doas\s*\([^)]*\)\s*password|^Password:\s*$/gm;
+const STDIN_PROMPT_RE = new RegExp(
+  `${PASSWORD_PROMPT_RE.source}|Sorry, try again|sudo: a terminal is required`,
+  'm'
+);
+// How sudo, sudo-rs, and doas refuse a password.
+const REFUSED_RE =
+  /^(?:Sorry, try again|(?:sudo|doas)\S*: .*(?:authentication failed|incorrect \w+ attempt))/im;
 const STDIN_RECENT_BUF_MAX = 4096; // bytes of sliding window for regex
 const STDIN_KILL_GRACE_MS = 5000; // SIGTERM → SIGKILL grace period
 const TAIL_MAX_LINES = 3; // last N non-blank lines kept for failure context
@@ -532,42 +540,28 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         }, pollMs);
       }
 
-      let sudoInjections = 0;
-      const WRONG_PASSWORD_RE = /Sorry, try again|Authentication failed/;
-
+      // The playbook may end before its answer arrives.
+      child.stdin?.on('error', () => {});
+      let answered = false;
       const checkForStuck = text => {
         recentBuf = (recentBuf + text).slice(-STDIN_RECENT_BUF_MAX);
         if (stuckReason) return;
 
-        // Count how many password prompts have appeared so far.
-        const promptMatches = recentBuf.match(new RegExp(STDIN_PROMPT_RE.source, 'gm'));
-        const promptCount = promptMatches ? promptMatches.length : 0;
-
-        if (sudoPassword) {
-          // Inject on the first prompt only.
-          if (sudoInjections === 0 && promptCount >= 1) {
-            try {
-              child.stdin.write(sudoPassword + '\n');
-            } catch {}
-            sudoInjections = 1;
-            return;
-          }
-
-          // After injection: wrong password if we see the failure message
-          // OR a second prompt (meaning sudo rejected and re-prompted).
-          if (sudoInjections > 0 && WRONG_PASSWORD_RE.test(recentBuf)) {
-            killChild('wrong password');
-            return;
-          }
-          if (sudoInjections > 0 && promptCount >= 2) {
-            killChild('wrong password');
-            return;
-          }
+        if (!sudoPassword) {
+          if (STDIN_PROMPT_RE.test(recentBuf)) killChild('sudo');
           return;
         }
-
-        // No --sudo: kill on prompt as before.
-        if (promptCount >= 1) killChild('sudo');
+        // Before the prompts: a refusal comes with the next one.
+        if (answered && REFUSED_RE.test(recentBuf)) {
+          killChild('wrong password');
+          return;
+        }
+        const prompt = [...recentBuf.matchAll(PASSWORD_PROMPT_RE)].at(-1);
+        if (!prompt) return;
+        recentBuf = recentBuf.slice(prompt.index + prompt[0].length);
+        answered = true;
+        // The wrapper passes it on only to a program that hides it.
+        child.stdin.write(`${sudoPassword}\n`);
       };
 
       // Strip the wrapper's `__playbash_wrap_pid <N>` preamble from the

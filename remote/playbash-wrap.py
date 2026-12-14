@@ -45,7 +45,7 @@
 # `exec` so python becomes the direct child of sshd's session shell with
 # no intermediate bash -c layer that could otherwise absorb a signal.
 
-import os, pty, select, signal, sys
+import os, pty, select, signal, sys, termios, time
 
 if len(sys.argv) < 2:
     sys.stderr.write("usage: playbash-wrap.py <playbook> [args...]\n")
@@ -119,10 +119,24 @@ for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
 p = select.poll()
 p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
 
-# Relay stdin to the PTY master so the runner can inject input (e.g.
-# sudo passwords via --sudo). When stdin is /dev/null (the common
-# non-sudo case), the first read returns EOF and we unregister
-# immediately — zero overhead on the normal path.
+# Relay stdin, where the runner types the --sudo password, to the PTY
+# master. When stdin is /dev/null (the common non-sudo case), the first
+# read returns EOF and we unregister immediately.
+#
+# Only while echo is off, as it is at a password prompt: output can look
+# like a prompt, and with echo on the password would show in it and in the
+# log. A program may turn echo off just after it prints its prompt, so an
+# answer waits for that, up to ANSWER_WAIT seconds, and is then dropped.
+ANSWER_WAIT = 1
+answer = b""
+answer_until = 0
+
+def echo_is_off():
+    try:
+        return not termios.tcgetattr(fd)[3] & termios.ECHO
+    except termios.error:
+        return False
+
 stdin_open = True
 try:
     p.register(0, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -132,7 +146,7 @@ except Exception:
 try:
     while not done:
         try:
-            events = p.poll(1000)
+            events = p.poll(20 if answer else 1000)
         except InterruptedError:
             continue
         # Probe fd 1 every wake (poll timeout or PTY readable). A
@@ -157,10 +171,8 @@ try:
                         p.unregister(0)
                         stdin_open = False
                         continue
-                    try:
-                        os.write(fd, d)
-                    except OSError:
-                        pass
+                    answer = d.splitlines(True)[-1]  # two prompts' answers may come at once
+                    answer_until = time.monotonic() + ANSWER_WAIT
                 elif ev & (select.POLLHUP | select.POLLERR):
                     p.unregister(0)
                     stdin_open = False
@@ -182,6 +194,14 @@ try:
                 elif ev & (select.POLLHUP | select.POLLERR):
                     done = True
                     break
+        if answer and echo_is_off():
+            try:
+                os.write(fd, answer)
+            except OSError:
+                pass
+            answer = b""
+        elif answer and time.monotonic() > answer_until:
+            answer = b""
 finally:
     try:
         os.killpg(pid, signal.SIGTERM)

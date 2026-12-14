@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // playbash — run bash playbooks on remote hosts: argument parsing and dispatch.
 
-import {openSync, closeSync, readFileSync, readSync, writeSync} from 'node:fs';
+import {openSync, closeSync, readFileSync, writeSync} from 'node:fs';
 import {parseArgs} from 'node:util';
 import {basename} from 'node:path';
-import {execSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 
 import {
   probeConnectivity,
@@ -35,7 +35,6 @@ import {REMOTE_DIR} from '../src/paths.js';
 // once at startup instead of letting each spawn fail with ENOENT mid-run.
 // Matches the deps::need pattern used by the bash utilities (single
 // aggregate diagnostic line, plain stderr, exit 1).
-import {spawnSync} from 'node:child_process';
 {
   const missing = ['ssh', 'tar'].filter(
     t => spawnSync('sh', ['-c', `command -v ${t}`], {stdio: 'ignore'}).status !== 0
@@ -220,7 +219,8 @@ async function resolveAndValidate(targetArg) {
 }
 
 // Prompt the operator for a password with echo disabled. Reads from
-// /dev/tty directly so piped stdin doesn't interfere.
+// /dev/tty directly so piped stdin doesn't interfere, and through `head`,
+// which Ctrl-C ends: a read here would hold it off until Enter.
 function promptPassword() {
   let fd;
   try {
@@ -228,29 +228,19 @@ function promptPassword() {
   } catch {
     die('--sudo requires an interactive terminal');
   }
+  const stty = mode => execFileSync('stty', [mode], {stdio: [fd, fd, fd]});
+  let typed;
   try {
+    stty('-echo');
     writeSync(fd, 'Password: ');
-    // Disable echo via stty on the tty fd
-    execSync('stty -echo', {stdio: [fd, fd, fd]});
-    const buf = Buffer.alloc(1024);
-    let pw = '';
-    while (true) {
-      const n = readSync(fd, buf, 0, 1, undefined);
-      if (n === 0) break;
-      const ch = buf.toString('utf8', 0, n);
-      if (ch === '\n' || ch === '\r') break;
-      pw += ch;
-    }
-    execSync('stty echo', {stdio: [fd, fd, fd]});
-    writeSync(fd, '\n');
-    buf.fill(0); // clear password bytes from the read buffer
-    return pw;
+    typed = spawnSync('head', ['-n', '1'], {stdio: [fd, 'pipe', fd]});
   } finally {
-    try {
-      execSync('stty echo', {stdio: [fd, fd, fd]});
-    } catch {}
+    stty('echo');
+    writeSync(fd, '\n');
     closeSync(fd);
   }
+  if (typed.status !== 0) process.exit(130);
+  return typed.stdout.toString().replace(/\r?\n$/, '');
 }
 
 // Shared dispatcher for `run`, `push`, `debug`, and `exec`.

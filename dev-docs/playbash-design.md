@@ -485,8 +485,9 @@ entry point and its sibling files into one self-contained artifact.
   single-file playbook with the same dependency.
 
 The runner code is unified: `runRemote` and `runFanout` each call `validateCustomPlaybookPath` once
-and dispatch to `stagePlaybookDir` or `stagePlaybookFiles` based on the result. `buildRemoteCommand`
-is shape-agnostic — it just receives the absolute remote path of the entry point.
+and dispatch to `stagePlaybookDir` or `stagePlaybookFiles` based on the result.
+`buildPlaybookCommand` is shape-agnostic — it just receives the absolute remote path of the entry
+point.
 
 ### Interactive input detection
 
@@ -516,6 +517,18 @@ host's status word becomes either `needs sudo` (regex matched) or `stuck (idle)`
 tripped). In the summary the host shows as a failure (✗), but with the distinct status word so the
 user can tell it apart from a real non-zero exit. Surfaced per-host so a daily run across many hosts
 produces a clean "these N hosts need you" list rather than a wall of stderr.
+
+**With `--sudo`** the runner answers a prompt instead of stopping the host. The rules come from the
+2026-12-13 audit and the work on it:
+
+- **Every prompt is answered.** Until 4.1.0 the second one counted as a wrong password, and the docs
+  told users to raise `timestamp_timeout` on the host. A password is wrong when `sudo`, the Rust
+  `sudo`, or `doas` says so in its own words (`REFUSED_RE`). A host whose sudoers changes the words
+  gets up to three tries, as `sudo` allows, before it stops.
+- **The wrapper passes an answer on only while echo is off.** Until 4.1.0 a line of output that
+  looked like a prompt got the password typed with nobody reading it, and the terminal's echo put it
+  on the screen and in the log. A real prompt turns echo off first: checked on both kinds of `sudo`
+  and on `doas`, 2026-12-14. A program that does it just after its prompt has a second.
 
 The original v2 plan called for a Linux-only precise path inspecting `/proc/$pid/wchan` to flag
 descendants blocked in `tty_read` / `n_tty_read`. It was deferred during dogfooding — the cheap

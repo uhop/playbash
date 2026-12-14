@@ -890,17 +890,25 @@ book bare 'echo ran'
 chmod -x "$HOME/.local/bin/playbash-bare"
 check 'a playbook here without its exec bit fails' fails on_hosts run @self bare
 check 'and says why' showed 'not executable there'
-book asks 'printf "[sudo] password for me: " >/dev/tty; IFS= read -r -s word </dev/tty; echo; echo "it read $word"'
-out=$(time_limit node --input-type=module -e "
-  import {runLocally} from '$src/runner.js';
-  await runLocally({playbook: 'asks', hostName: 'me', sudoPassword: 'pw'});
-" 2>|"$work/stderr" || true)
-check '--sudo answers a prompt here' has_line "$out" 'it read pw'
+# Runs a command on a terminal of its own, with this stdin as its keyboard.
+# (pty.spawn would do, but Python 3.9's, a stock Mac's, outlives the command.)
+printf '%s\n' 'import os, pty, select, sys' \
+  'pid, fd = pty.fork()' \
+  'if pid == 0: os.execvp(sys.argv[1], sys.argv[1:])' \
+  'ends = [0, fd]' \
+  'while True:' \
+  '    for end in select.select(ends, [], [])[0]:' \
+  '        try: data = os.read(end, 4096)' \
+  '        except OSError: data = b""' \
+  '        if end == fd and not data: sys.exit()' \
+  '        if data: os.write(fd if end == 0 else 1, data)' \
+  '        else: ends.remove(0)' >"$work/typing.py"
+typing() { time_limit python3 "$work/typing.py" "$@"; }
 # Types a Ctrl-C at the live view once the first section runs.
 press_live() {
   command rm -f "$work/steps.log"
   { wait_step one && sleep 1 && printf '\003'; wait_step three; sleep 1; } |
-    STEPS="$work/steps.log" python3 -u "$wrapper" sh -c "$pb run -N $1 ctrlc" || true
+    STEPS="$work/steps.log" typing sh -c "$pb run -N $1 ctrlc" || true
 }
 for host in inst @self; do
   out=$(press_live "$host")
@@ -915,7 +923,84 @@ wait_step one && kill -INT -- "-$runner_pid" || true
 wait "$runner_pid" || true
 sleep 0.5
 check 'a playbook that ignores SIGTERM ends with a cancelled run' fails kill -KILL "$(cat "$HOME/stubborn")"
-command rm -f "$HOME"/.local/bin/playbash-{like,bare,asks,stubborn}
+command rm -f "$HOME"/.local/bin/playbash-{like,bare,stubborn}
+
+printf '=== --sudo ===\n'
+# Asks as sudo does: echo off first, then the prompt, and three tries.
+printf '%s\n' '#!/usr/bin/env python3' 'import os, sys, termios' \
+  'tty = os.open("/dev/tty", os.O_RDWR)' \
+  'shown = termios.tcgetattr(tty)' \
+  'hidden = shown[:3] + [shown[3] & ~termios.ECHO] + shown[4:]' \
+  'for _ in range(3):' \
+  '    termios.tcsetattr(tty, termios.TCSAFLUSH, hidden)' \
+  '    os.write(tty, b"[sudo] password for me: ")' \
+  '    word = os.read(tty, 1024)' \
+  '    termios.tcsetattr(tty, termios.TCSAFLUSH, shown)' \
+  '    os.write(tty, b"\n")' \
+  '    open(os.environ["TRIES"], "a").write("one\n")' \
+  '    if word == "pä55\n".encode(): os.execvp(sys.argv[1], sys.argv[1:])' \
+  '    print(os.environ["REFUSAL"], flush=True)' \
+  'sys.exit("sudo: 3 incorrect password attempts")' >"$work/asksudo"
+chmod +x "$work/asksudo"
+export TRIES="$work/tries" REFUSAL='Sorry, try again.'
+# Runs playbook $1 here as --sudo does with the password $2.
+sudo_run() {
+  command rm -f "$TRIES"
+  time_limit node --input-type=module -e "
+    import {runLocally} from '$src/runner.js';
+    await runLocally({playbook: '$1', hostName: 'me', sudoPassword: '$2'});
+  " 2>|"$work/stderr"
+}
+tries() { wc -l <"$TRIES" | tr -d ' '; }
+book twice "$work/asksudo echo one; $work/asksudo echo two"
+out=$(sudo_run twice pä55 || true)
+check 'every prompt is answered' test "$(grep -cx 'one\|two' <<<"$out")" = 2
+check 'each once' test "$(tries)" = 2
+check 'and the run passes' matches "$out" '^✓ me twice'
+for REFUSAL in 'Sorry, try again.' 'sudo: Authentication failed, try again.' 'doas: Authentication failed'; do
+  out=$(sudo_run twice wrong || true)
+  check "a wrong password stops the host: $REFUSAL" matches "$out" '^✗ me twice wrong password'
+  check 'after one try' test "$(tries)" = 1
+done
+REFUSAL='Nope.'
+out=$(sudo_run twice wrong || true)
+check 'also after a refusal in words of its own' matches "$out" '^✗ me twice wrong password'
+check 'once sudo gives up' test "$(tries)" = 3
+book git "$work/asksudo echo one; echo \"fatal: Authentication failed for 'https://example.com/x.git/'\"; sleep 0.3; exit 7"
+check 'another program that fails to sign in is no wrong password' matches "$(sudo_run git pä55 || true)" '^✗ me git exit 7'
+book prints 'echo "[sudo] password for me: "; printf "Password: "; sleep 1.5; echo; echo done'
+out=$(sudo_run prints pä55 || true)
+check 'what only looks like a prompt gets no answer' has_line "$out" 'done'
+check 'so no password shows' bash -c '! grep -q "pä55" <<<"$1"' _ "$out"
+check 'nor is one logged' bash -c '! grep -rq "pä55" "$1"' _ "$HOME/.cache/playbash/runs/me"
+book leaves 'echo "Password:"; exit 5'
+# A busy runner hears of the prompt and of the playbook's end in one turn of its event loop.
+echo 'setInterval(() => { const t = Date.now(); while (Date.now() - t < 400); }, 1).unref();' >"$work/busy.mjs"
+out=$(NODE_OPTIONS="--import file://$work/busy.mjs" sudo_run leaves pä55 || true)
+check 'an answer to a playbook that has ended harms nothing' matches "$out" '^✗ me leaves exit 5'
+# The keyboard waits for playbash's own prompt, then types $1.
+at_prompt() {
+  command rm -f "$TRIES" "$work/typed"
+  : >"$work/typed"
+  {
+    for ((i = 0; i < 100; ++i)); do
+      grep -q 'Password: ' "$work/typed" && break
+      sleep 0.1
+    done
+    printf "$1"
+    sleep 3
+  } | typing sh -c "trap : INT; $pb exec @self --sudo -- $work/asksudo echo signed in; echo status \$?; stty -a" >>"$work/typed" || true
+  tr -d '\r' <"$work/typed"
+}
+out=$(at_prompt 'pä55\n')
+check 'a typed password with a letter outside ASCII arrives whole' has_line "$out" 'signed in'
+check 'and stays hidden' bash -c '! grep -q "pä55" <<<"$1"' _ "$out"
+out=$(at_prompt '\003')
+check 'Ctrl-C at the prompt ends playbash' has_line "$out" 'status 130'
+check 'with nothing run' test ! -e "$TRIES"
+check 'and the terminal shows what is typed again' matches "$out" '(^|[ ;])echo([ ;]|$)'
+unset TRIES REFUSAL
+command rm -f "$HOME"/.local/bin/playbash-{twice,git,prints,leaves}
 
 printf '=== the way to the log ===\n'
 out=$(on_hosts run inst nested || true)
