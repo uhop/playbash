@@ -8,13 +8,13 @@
 //     A lone Ctrl-C at a live display interrupts one host's current
 //     section; a second within 2 s, and SIGTERM/SIGHUP, cancel everything.
 //   - probeConnectivity: parallel preflight ssh ping for offline detection.
-//   - buildRemoteCommand / buildExecCommand: ssh command line builders.
+//   - buildPlaybookCommand / buildExecCommand: the host's command line.
 //   - The stuck-on-input detector (regex over recent output, a limit on silence).
 //   - runHost: spawn one playbook child, tee its output to a log, fetch
 //     and parse the sidecar after exit.
 //   - runHostSingle: single-host wrapper around runHost with a Rectangle.
 //   - runRemote: single-host remote run (the host's playbook, else pushed).
-//   - runLocally: single-host @self run as a direct child.
+//   - runLocally: the same for @self, through a local sh in place of ssh.
 //   - runFanout: multi-host parallel runs through the StatusBoard.
 //   - validateCustomPlaybookPath: slash-convention path validator.
 //   - expandTemplate: tiny per-host template substitution.
@@ -34,7 +34,6 @@ import {
   statSync,
   unlinkSync
 } from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 
 import {
@@ -64,6 +63,7 @@ import {
 import {
   WRAPPER_STAGED,
   ensureWrapper,
+  localRun,
   sshRun,
   stageLibs,
   stageLocalLibs,
@@ -73,7 +73,7 @@ import {
 import {LOG_DIR, PLAYBOOK_PREFIX, STAGING_DIR} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
 import {die} from './errors.js';
-import {shellQuotePath} from './shell-escape.js';
+import {shellQuote, shellQuotePath} from './shell-escape.js';
 import {run} from './subprocess.js';
 
 // --- global child registry + cleanup on signals ---
@@ -83,8 +83,6 @@ import {run} from './subprocess.js';
 // before the runner exits. Without this, Ctrl+C delivers SIGINT only to
 // node — detached children are in a different process group and survive
 // as orphans (bash playbook → upd → sudo blocked on a password prompt).
-// Verified on macOS: previously a stuck `playbash run @self daily`
-// followed by Ctrl+C left bash + sudo behind indefinitely.
 //
 // For ssh-backed runs there is a second cleanup channel needed because
 // of how ssh ControlMaster multiplexing works: killing the local ssh
@@ -99,14 +97,15 @@ import {run} from './subprocess.js';
 // The fix: the wrapper writes its remote PID to stdout as the first
 // line (`__playbash_wrap_pid <pid>\n`) before pty.fork. The runner
 // parses this preamble out of the per-host stream and stores it in
-// REMOTE_KILLABLE keyed by the local ssh child PID. On signal cleanup,
+// WRAPPERS keyed by the local ssh child PID. On signal cleanup,
 // the runner sends `ssh host kill -TERM <remote-pid>` over a *fresh*
 // channel — the master happily accepts new channels even when an old
 // one is stuck — which delivers SIGTERM directly to the orphaned
 // wrapper. The wrapper's signal handler then killpgs its bash subtree
-// the way it was always supposed to.
+// the way it was always supposed to. An @self run goes the same way,
+// through a local sh.
 const ACTIVE_CHILDREN = new Set();
-const REMOTE_KILLABLE = new Map(); // local ssh pid → {address, remotePid, features}
+const WRAPPERS = new Map(); // local child's pid → {address, pid, features}
 const HOST_INTERRUPTERS = new Map(); // host name → () => interrupt outcome
 
 export function registerChild(child) {
@@ -114,32 +113,13 @@ export function registerChild(child) {
   ACTIVE_CHILDREN.add(child);
   child.once('close', () => {
     ACTIVE_CHILDREN.delete(child);
-    REMOTE_KILLABLE.delete(child.pid);
+    WRAPPERS.delete(child.pid);
   });
 }
 
-// Mark a local ssh child as having a remote wrapper that needs to be
-// killed via a fresh ssh channel on cleanup. Called by makeRemoteChild
-// at spawn time; the remote PID is filled in later when the wrapper's
-// preamble line lands in the chunk handler.
-function trackRemoteWrapper(child, address) {
-  if (!child || !child.pid) return;
-  REMOTE_KILLABLE.set(child.pid, {
-    address,
-    remotePid: null,
-    features: new Set()
-  });
-}
-
-// Called from runHost's chunk handler once the `__playbash_wrap_pid N`
-// line has been parsed out of the head of the stream.
-function recordRemoteWrapperPid(localPid, remotePid, features) {
-  const entry = REMOTE_KILLABLE.get(localPid);
-  if (entry) {
-    entry.remotePid = remotePid;
-    entry.features = features;
-  }
-}
+// The words that run a command line on a host, or here with no address.
+const onHost = (address, line, ...sshOptions) =>
+  address ? ['ssh', '-o', 'BatchMode=yes', ...sshOptions, address, '--', line] : ['sh', '-c', line];
 
 function signalGroup(child, sig) {
   try {
@@ -158,7 +138,7 @@ function killAllChildren(sig) {
 // Run `script` on a host over a fresh ssh channel. Resolves true when it
 // exits 0, false on a failure or after a 4-second timeout. Never throws.
 // Detached, so a later Ctrl-C at the terminal cannot cut it short.
-function remoteSignal(address, script) {
+function signalHost(address, script) {
   return new Promise(resolve => {
     let done = false;
     const finish = ok => {
@@ -169,11 +149,8 @@ function remoteSignal(address, script) {
     };
     let proc;
     try {
-      proc = spawn(
-        'ssh',
-        ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', address, '--', script],
-        {stdio: ['ignore', 'ignore', 'ignore'], detached: true}
-      );
+      const [command, ...args] = onHost(address, script, '-o', 'ConnectTimeout=3');
+      proc = spawn(command, args, {stdio: 'ignore', detached: true});
     } catch {
       finish(false);
       return;
@@ -191,10 +168,10 @@ function remoteSignal(address, script) {
 
 // SIGTERM, give the wrapper half a second to killpg its subtree and exit,
 // then SIGKILL whatever's left.
-function killRemoteWrapper(address, remotePid) {
-  return remoteSignal(
+function killWrapper({address, pid}) {
+  return signalHost(
     address,
-    `kill -TERM ${remotePid} 2>/dev/null; sleep 0.5; kill -KILL ${remotePid} 2>/dev/null; true`
+    `kill -TERM ${pid} 2>/dev/null; sleep 0.5; kill -KILL ${pid} 2>/dev/null; true`
   );
 }
 
@@ -255,11 +232,12 @@ function cancelAll(sig) {
   // A message written into a live display shifts the rows it redraws.
   liveDisplay?.finish();
   const localCount = ACTIVE_CHILDREN.size;
-  const remoteEntries = [...REMOTE_KILLABLE.values()].filter(e => e.remotePid);
-  if (localCount > 0 || remoteEntries.length > 0) {
+  const wrappers = [...WRAPPERS.values()].filter(({pid}) => pid);
+  const remoteCount = wrappers.filter(({address}) => address).length;
+  if (localCount > 0 || remoteCount > 0) {
     const parts = [];
     if (localCount > 0) parts.push(`${localCount} local`);
-    if (remoteEntries.length > 0) parts.push(`${remoteEntries.length} remote`);
+    if (remoteCount > 0) parts.push(`${remoteCount} remote`);
     process.stderr.write(
       `\nplaybash: ${sig} received, terminating ${parts.join(' + ')} child(ren)\n`
     );
@@ -270,12 +248,12 @@ function cancelAll(sig) {
   // up to 2 seconds to land before exiting; the per-host kill itself
   // has a 4-second ceiling but we don't want to sit on Ctrl+C waiting
   // for slow networks.
-  cleanupAndExit(remoteEntries);
+  cleanupAndExit(wrappers);
 }
 
-async function cleanupAndExit(remoteEntries) {
-  if (remoteEntries.length > 0) {
-    const kills = remoteEntries.map(e => killRemoteWrapper(e.address, e.remotePid));
+async function cleanupAndExit(wrappers) {
+  if (wrappers.length > 0) {
+    const kills = wrappers.map(killWrapper);
     await Promise.race([Promise.all(kills), new Promise(r => setTimeout(r, 2000))]);
   } else {
     // Match the old 500ms grace for local-only cleanups.
@@ -344,49 +322,42 @@ export async function probeConnectivity(targets) {
 //
 // All this function does is build the remote shell command line.
 //
-// Trust split: `reportPath` (randomBytes hex), `hostName` (an inventory
-// name, which `checkName` in inventory.js limits to [a-zA-Z0-9._-]),
-// `cols`/`rows` (integers), `libs` (constant or
-// null), `wrapperPath` (the constant `${STAGING_DIR}/playbash-wrap.py`)
-// are all trusted and emitted raw.
-// `playbookPath` is the one field that can carry operator-supplied bytes
-// — for a push of a single-file custom playbook with a space in its
-// basename, it's `${STAGING_DIR}/space test.sh`. `shellQuotePath` quotes
-// the non-tilde suffix so the remote shell treats it as one word while
-// still expanding the leading `~/`. `exec` so python becomes the direct
-// child of sshd's session shell — no intermediate bash -c layer to
-// absorb signals.
+// `reportPath` (randomBytes hex) and `cols`/`rows` (integers) go in raw, and
+// so do `playbook`, `libs`, and `wrapperPath`, which whoever prepares the job
+// quotes: a path can hold a space, and a leading `~/` is the host's to
+// expand. `exec` so python becomes the direct child of sshd's session
+// shell — no intermediate bash -c layer to absorb signals.
 //
 // `guarded` runs the host's own playbook behind a guard that answers with
 // the wrapper's own "not here" line when it or the wrapper is missing, so
 // the runner pushes this machine's copy instead (see runInstalledFirst).
-function buildRemoteCommand({
+function buildPlaybookCommand({
   reportPath,
   hostName,
   cols,
   rows,
-  playbookPath,
+  playbook,
   wrapperPath,
   libs,
   guarded
 }) {
   return (
     (guarded
-      ? `[ -f ${wrapperPath} ] && [ -x ${shellQuotePath(playbookPath)} ] || ` +
+      ? `[ -f ${wrapperPath} ] && [ -x ${playbook} ] || ` +
         `{ echo __playbash_wrap_noexec; exit 127; }; `
       : '') +
     `LC_ALL=C ` +
     `PLAYBASH_REPORT=${reportPath} ` +
-    `PLAYBASH_HOST=${hostName} ` +
-    (libs ? `PLAYBASH_LIBS=${libs} ` : '') +
+    `PLAYBASH_HOST=${shellQuote(hostName)} ` +
+    `PLAYBASH_LIBS=${libs} ` +
     `PLAYBASH_WRAP_FEATURES=int ` +
     `COLUMNS=${cols} LINES=${rows} ` +
-    `exec python3 -u ${wrapperPath} ${shellQuotePath(playbookPath)}`
+    `exec python3 -u ${wrapperPath} ${playbook}`
   );
 }
 
-// Build a remote command line for `playbash exec` — runs an arbitrary
-// command through the PTY wrapper, no playbook or sidecar.
+// Build the command line for `playbash exec` — runs an arbitrary command
+// through the PTY wrapper, no playbook or sidecar.
 function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
   const escaped = command.replace(/'/g, "'\\''");
   return (
@@ -519,8 +490,8 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         // host otherwise needs a manual `pkill -f playbash` on the target.
         // Playbook steps are idempotent by contract — after the kill, re-running
         // the playbook interactively on that host must need no cleanup.
-        const entry = REMOTE_KILLABLE.get(child.pid);
-        if (entry && entry.remotePid) void killRemoteWrapper(entry.address, entry.remotePid);
+        const wrapper = WRAPPERS.get(child.pid);
+        if (wrapper?.pid) void killWrapper(wrapper);
         // Under ssh ControlMaster, SIGTERM kills the mux client but the
         // master may keep the channel's pipes open. Destroying the stdio
         // streams unblocks the 'close' event so runHost can resolve.
@@ -537,21 +508,16 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), STDIN_KILL_GRACE_MS);
       };
 
-      // See interruptHost. A local child is its playbook's process group,
-      // so SIGINT goes straight to it; a remote one goes through the
-      // wrapper's SIGUSR1, unless the wrapper predates it, where SIGUSR1
-      // would end the wrapper without cleanup.
+      // See interruptHost. The wrapper turns SIGUSR1 into a SIGINT for its
+      // playbook, unless it predates that, where SIGUSR1 would end it
+      // without cleanup.
       HOST_INTERRUPTERS.set(hostName, () => {
-        const entry = REMOTE_KILLABLE.get(child.pid);
-        if (!entry) {
-          signalGroup(child, 'SIGINT');
-          return {kind: 'section', delivered: Promise.resolve(true)};
-        }
-        if (!entry.remotePid) return {kind: 'starting'};
-        if (entry.features.has('int')) {
+        const wrapper = WRAPPERS.get(child.pid);
+        if (!wrapper?.pid) return {kind: 'starting'};
+        if (wrapper.features.has('int')) {
           return {
             kind: 'section',
-            delivered: remoteSignal(entry.address, `kill -USR1 ${entry.remotePid}`)
+            delivered: signalHost(wrapper.address, `kill -USR1 ${wrapper.pid}`)
           };
         }
         killChild('interrupted');
@@ -607,7 +573,7 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       // Strip the wrapper's `__playbash_wrap_pid <N>` preamble from the
       // very head of the stdout stream. The preamble exists so the
       // runner can kill the wrapper directly via a fresh ssh channel on
-      // Ctrl+C — see the REMOTE_KILLABLE block at the top of this file.
+      // Ctrl+C — see the WRAPPERS block at the top of this file.
       // Buffer the head until we see a newline OR 256 bytes (whichever
       // comes first); if we matched, store the PID and forward only the
       // post-newline bytes; otherwise forward as-is for backward compat
@@ -627,11 +593,11 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
         const m = head.match(PREAMBLE_RE);
         let rest;
         if (m && nl >= 0) {
-          recordRemoteWrapperPid(
-            child.pid,
-            parseInt(m[1], 10),
-            new Set(m[2].split(' ').filter(Boolean))
-          );
+          const wrapper = WRAPPERS.get(child.pid);
+          if (wrapper) {
+            wrapper.pid = parseInt(m[1], 10);
+            wrapper.features = new Set(m[2].split(' ').filter(Boolean));
+          }
           rest = preambleBuf.subarray(nl + 1);
         } else if (nl >= 0 && NOEXEC_RE.test(head)) {
           noExec = true;
@@ -672,8 +638,8 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
           child.stdout.resume();
         });
       });
-      // Not shown live. macOS sudo writes "a terminal is required" here only,
-      // which the detector needs on an @self run.
+      // Not shown live: what ssh or the host's shell says, since the wrapper
+      // joins the playbook's two streams.
       const errCleaner = new Cleaner(false);
       child.stderr.on('data', chunk => take(chunk, errCleaner, tails[1]));
       child.on('error', reject);
@@ -977,16 +943,14 @@ export function validateCustomPlaybookPath(path) {
 
 // --- shared spawn / job-prep helpers ---
 //
-// runRemote, runLocally, and runFanout's per-host launcher all build the
-// same shapes: a "remote job" (wrapper path + playbook path + libs path,
-// for ssh-backed runs) or a "local job" (childCmd + childArgs + env, for
-// @self runs). Before extraction this was ~150 lines of duplication.
+// runRemote, runLocally, and runFanout's per-host launcher all build a job:
+// the wrapper, the playbook, and the libs folder, as shell words for the
+// host's command line.
 //
 // Each helper either returns a value or throws Error. The caller decides
 // whether to die() (single-host paths) or mark a per-host failure
 // (fan-out path) — neither helper does any output of its own.
 
-const SSH_BASE_ARGS = ['-o', 'BatchMode=yes'];
 const CHILD_SPAWN_OPTS = {
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: true // own process group so killChild can group-kill
@@ -996,11 +960,10 @@ const CHILD_SPAWN_OPTS_SUDO = {
   detached: true
 };
 
-// Build a fresh per-run sidecar report path. baseDir is `/tmp` for the
-// remote case (works on every Unix we support without thinking about
-// $TMPDIR) and `tmpdir()` for the operator-side @self case.
-function makeReportPath(baseDir) {
-  return `${baseDir}/playbash-report-${randomBytes(8).toString('hex')}.jsonl`;
+// Build a fresh per-run sidecar report path. `/tmp` works on every Unix we
+// support without thinking about $TMPDIR.
+function makeReportPath() {
+  return `/tmp/playbash-report-${randomBytes(8).toString('hex')}.jsonl`;
 }
 
 // Build the wrapper/playbook/libs triple for an ssh-backed run. Throws on
@@ -1024,8 +987,6 @@ async function prepareRemoteJob({
   if (!playbook) {
     return {
       wrapperPath: await ensureWrapper(address, hostName, {force: !inPlace}),
-      playbookPath: undefined,
-      libs: null,
       guarded: inPlace
     };
   }
@@ -1033,7 +994,7 @@ async function prepareRemoteJob({
     await stageLibs(address, hostName);
     return {
       wrapperPath: WRAPPER_STAGED,
-      playbookPath: `~/.local/bin/${PLAYBOOK_PREFIX}${playbook}`,
+      playbook: shellQuotePath(`~/.local/bin/${PLAYBOOK_PREFIX}${playbook}`),
       libs: STAGING_DIR,
       guarded: true
     };
@@ -1049,7 +1010,7 @@ async function prepareRemoteJob({
       : await stagePlaybookFiles(address, hostName, playbook, resolvedPath);
   return {
     wrapperPath: WRAPPER_STAGED,
-    playbookPath: `${STAGING_DIR}/${remoteName}`,
+    playbook: shellQuotePath(`${STAGING_DIR}/${remoteName}`),
     libs: STAGING_DIR
   };
 }
@@ -1074,86 +1035,54 @@ function localPlaybookCommand({playbook, customPath, customPathKind, hostName}) 
   }
 }
 
-// Build the local-job tuple for an @self run: a makeChild closure that
-// runHost can call, plus a getSidecarText fetcher. Throws if the playbook
-// is not found locally — caller decides die vs per-host fail.
-function prepareLocalJob({playbook, command, customPath, customPathKind, hostName, sudoPassword}) {
-  const [childCmd, ...childArgs] = command
-    ? ['bash', '-c', command]
+// The one attempt of an @self run. Throws if the playbook is not found
+// here — caller decides die vs per-host fail.
+function localAttempt({playbook, command, customPath, customPathKind, hostName, sudoPassword}) {
+  const words = command
+    ? []
     : localPlaybookCommand({playbook, customPath, customPathKind, hostName});
-  const reportPath = playbook ? makeReportPath(tmpdir()) : '';
-  const baseEnv = {...process.env, LC_ALL: 'C'};
-  if (playbook) {
-    baseEnv.PLAYBASH_REPORT = reportPath;
-    baseEnv.PLAYBASH_HOST = hostName;
-    baseEnv.PLAYBASH_LIBS = stageLocalLibs();
-  }
-  const spawnOpts = sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS;
-  return {
-    makeChild: ({cols, rows}) =>
-      spawn(childCmd, childArgs, {
-        ...spawnOpts,
-        env: {...baseEnv, COLUMNS: String(cols), LINES: String(rows)}
-      }),
-    getSidecarText: makeLocalSidecarFetcher(reportPath)
+  const libs = stageLocalLibs();
+  const job = {
+    wrapperPath: shellQuote(join(libs, 'playbash-wrap.py')),
+    playbook: words.map(shellQuote).join(' '),
+    libs: shellQuote(libs)
   };
+  return attemptOf({job, playbook, command, hostName, sudoPassword});
 }
 
-// Spawn a remote ssh child running `wrapped` (the full remote command
-// line — either a buildRemoteCommand or buildExecCommand result), and
-// register it for remote-kill cleanup. The remote PID gets filled in
-// later when runHost parses the wrapper's `__playbash_wrap_pid` preamble.
-function makeRemoteChild(address, wrapped, sudoPassword) {
-  const spawnOpts = sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS;
-  const child = spawn('ssh', [...SSH_BASE_ARGS, address, '--', wrapped], spawnOpts);
-  trackRemoteWrapper(child, address);
+// Spawn the child that runs `line` on a host, and register it for
+// cleanup. The wrapper's PID gets filled in later, when runHost parses its
+// `__playbash_wrap_pid` preamble. sshd passes no TERM, so neither do we.
+function makeHostChild(address, line, sudoPassword) {
+  const [command, ...args] = onHost(address, line);
+  const child = spawn(command, args, {
+    ...(sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS),
+    env: address ? process.env : {...process.env, TERM: undefined}
+  });
+  if (child.pid) WRAPPERS.set(child.pid, {address, pid: null, features: new Set()});
   return child;
 }
 
-// Build a "fetch and clean up the remote sidecar file" closure. Returns
-// an empty-string fetcher if reportPath is falsy (exec mode, no sidecar).
-function makeRemoteSidecarFetcher(address, reportPath) {
-  if (!reportPath) return async () => '';
-  return async () => {
-    const r = await sshRun(address, `cat ${reportPath} 2>/dev/null; rm -f ${reportPath}`);
-    return r.stdout;
-  };
-}
-
-// Build a "read and unlink the local sidecar file" closure. Returns an
+// Build a "fetch and clean up the sidecar file" closure. Returns an
 // empty-string fetcher if reportPath is falsy (exec mode, no sidecar).
-function makeLocalSidecarFetcher(reportPath) {
+function makeSidecarFetcher(address, reportPath) {
   if (!reportPath) return async () => '';
-  return async () => {
-    let text = '';
-    try {
-      text = readFileSync(reportPath, 'utf8');
-    } catch {}
-    try {
-      unlinkSync(reportPath);
-    } catch {}
-    return text;
-  };
+  const line = `cat ${reportPath} 2>/dev/null; rm -f ${reportPath}`;
+  return async () => (await (address ? sshRun(address, line) : localRun(line))).stdout;
 }
 
-// One remote attempt for `job`: the command line and the sidecar it
-// writes, at a fresh report path each time.
-function remoteAttempt({job, playbook, command, hostName, address, sudoPassword}) {
-  const reportPath = playbook ? makeReportPath('/tmp') : '';
+// One attempt for `job`: the command line and the sidecar it writes, at a
+// fresh report path each time. With no address, it runs here.
+function attemptOf({job, playbook, command, hostName, address, sudoPassword}) {
+  const reportPath = playbook ? makeReportPath() : '';
   return {
     makeChild: ({cols, rows}) => {
-      const wrapped = command
-        ? buildExecCommand({
-            cols,
-            rows,
-            command,
-            wrapperPath: job.wrapperPath,
-            guarded: job.guarded
-          })
-        : buildRemoteCommand({reportPath, hostName, cols, rows, ...job});
-      return makeRemoteChild(address, wrapped, sudoPassword);
+      const line = command
+        ? buildExecCommand({cols, rows, command, ...job})
+        : buildPlaybookCommand({reportPath, hostName, cols, rows, ...job});
+      return makeHostChild(address, line, sudoPassword);
     },
-    getSidecarText: makeRemoteSidecarFetcher(address, reportPath)
+    getSidecarText: makeSidecarFetcher(address, reportPath)
   };
 }
 
@@ -1170,7 +1099,7 @@ async function remoteAttempts({
   sudoPassword
 }) {
   const attemptFor = async inPlace =>
-    remoteAttempt({
+    attemptOf({
       job: await prepareRemoteJob({
         playbook,
         customPath,
@@ -1243,9 +1172,16 @@ export async function runLocally({
   report,
   sudoPassword
 }) {
-  let job;
+  let attempt;
   try {
-    job = prepareLocalJob({playbook, command, customPath, customPathKind, hostName, sudoPassword});
+    attempt = localAttempt({
+      playbook,
+      command,
+      customPath,
+      customPathKind,
+      hostName,
+      sudoPassword
+    });
   } catch (err) {
     die(err.message);
   }
@@ -1257,8 +1193,7 @@ export async function runLocally({
     report,
     sudoPassword,
     label: '(local)',
-    makeChild: job.makeChild,
-    getSidecarText: job.getSidecarText
+    ...attempt
   });
 }
 
@@ -1435,7 +1370,7 @@ export async function runFanout({
 
     if (isSelf) {
       try {
-        attempt = prepareLocalJob({
+        attempt = localAttempt({
           playbook,
           command,
           customPath,

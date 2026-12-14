@@ -8,7 +8,7 @@
 // Intended for the "run a tool, inspect its exit code and output" pattern
 // that shows up in operator-side checks (doctor.js) and pre-flight probes
 // (probeConnectivity in runner.js). Long-lived PTY/ssh children that stream
-// output to the user go through the `runHost` / `makeRemoteChild` path in
+// output to the user go through the `runHost` / `makeHostChild` path in
 // `runner.js` instead — those have very different lifetime and signal
 // requirements (detached process group, registry for SIGINT cleanup, etc.).
 

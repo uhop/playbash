@@ -59,24 +59,19 @@ const RESERVED_DIR_NAMES = new Set(LIB_FILES.map(f => f.name));
 // to the runner's whole process group, so an ssh left in that group
 // (another host's staging or sidecar fetch) would die with it.
 export function sshRun(address, remoteCmd, options) {
-  return runChild('ssh', ['-o', 'BatchMode=yes', address, '--', remoteCmd], {
-    ...options,
-    detached: true
-  });
+  return runChild('ssh', ['-o', 'BatchMode=yes', address, '--', remoteCmd], options);
 }
 
 // sshRun's counterpart for this machine: the same command through a local sh.
-// Only put and get use it, where any Ctrl-C cancels everything.
 export function localRun(cmd, options) {
   return runChild('sh', ['-c', cmd], options);
 }
 
-async function runChild(command, args, {head, input, output, detached = false} = {}) {
+async function runChild(command, args, {head, input, output} = {}) {
   const proc = spawn(command, args, {
     stdio: [head != null || input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    detached
+    detached: true
   });
-  // Registered so that cancelling everything kills it, detached or not.
   registerChild(proc);
   const ended = ending(proc);
 

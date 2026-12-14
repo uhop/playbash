@@ -175,13 +175,18 @@ and the same filesystem as a local run — they do the same thing, just with ext
 **Default behavior:** a target that resolves to self is dropped from the list with a one-line dim
 notice, and a list of nothing else is **refused**, with a hint to add `@self`.
 
-**`@self`:** names this machine under its hostname and runs the playbook **locally as a child
-process**, no ssh — same pipeline (Rectangle, sidecar, summary) as a remote run, with the sidecar at
-a local `mktemp` path. Same UX as a remote run; that's the whole point of using the runner on the
-self host. `put` and `get` with it copy through a local `sh` as well. Its address is `localhost`
-even when the inventory lists the same name, so it runs locally whatever DNS says, and other names
-for this machine in the same list are dropped without the notice. `-@self` removes it again. Inside
-a group it is an error: in a shared inventory it would mean whichever machine reads the file.
+**`@self`:** names this machine under its hostname and runs the playbook **like any other host's,
+through a local `sh` in place of ssh**: the same command line, the same PTY wrapper, the same
+signals, and the same summary. Eugene, 2026-12-13: _"I usually run `playbash-daily` locally, so I
+don't expect a special treatment."_ Until 4.1.0 the playbook was a child of the runner, on pipes
+with no terminal, for no recorded reason. Its headings had no color, `--sudo` typed the password
+into the playbook's input, and a playbook that ignored SIGTERM outlived a cancelled run. The price
+is `python3` on this machine. Two things differ from a remote run: the playbook gets the operator's
+environment, without `TERM`, which sshd doesn't pass either; and a playbook given as a path runs in
+place. `put` and `get` with it copy through a local `sh` as well. Its address is `localhost` even
+when the inventory lists the same name, so it runs locally whatever DNS says, and other names for
+this machine in the same list are dropped without the notice. `-@self` removes it again. Inside a
+group it is an error: in a shared inventory it would mean whichever machine reads the file.
 
 **No `--self` flag since 3.7.0.** The flag only switched off the drop for the whole invocation;
 dispatch then decided local or remote from each address again, so a DNS miss still went over ssh,
@@ -261,10 +266,10 @@ SIGHUP. A single Ctrl+C at a live display interrupts one host's current section 
    registers itself in a `Set` at the top of `runner.js`. The runner installs SIGINT/SIGTERM/SIGHUP
    handlers on its own process. On a cancel: `process.kill(-child.pid, 'SIGTERM')` for each entry,
    which hits the entire process group (the spawn must be detached for the negative PID to mean
-   "process group ID"). For `@self` runs, this is the whole story: the playbook's bash leads the
-   group we signal, so it and everything it started get the signal and die.
+   "process group ID"). What it hits is the local side of a run: ssh, or the wrapper itself for
+   `@self`.
 
-2. **PTY wrapper signal trap.** For ssh-backed runs, the entry point on the remote side is
+2. **PTY wrapper signal trap.** The entry point on every host, `@self` included, is
    `playbash-wrap.py`, a small Python wrapper that `pty.fork`s the playbook in the child and runs a
    poll loop in the parent. The wrapper installs `SIGTERM/SIGHUP/SIGINT/SIGPIPE` handlers that
    `os.killpg` the PTY child's process group, then exits. _This used to be the only remote cleanup
@@ -291,11 +296,10 @@ SIGHUP. A single Ctrl+C at a live display interrupts one host's current section 
    a newline arrives or 256 bytes pile up, then matches against
    `^__playbash_wrap_pid (\d+)((?: [a-z]+)*)$`, the PID followed by any features the runner asked
    for (see [Interrupt one host's section](#interrupt-one-hosts-section)). On match: the PID is
-   stored in a `REMOTE_KILLABLE` map keyed by the local ssh child's PID; the matched line is
-   stripped from the stream so it never appears in the rectangle, log, tail buffer, or stuck
-   detector. On no-match (256 bytes without a recognizable preamble — i.e. a host running an older
-   wrapper): the bytes are forwarded as-is and that host's run continues without a known remote PID.
-   Backward-compatible.
+   stored in a `WRAPPERS` map keyed by the local ssh child's PID; the matched line is stripped from
+   the stream so it never appears in the rectangle, log, tail buffer, or stuck detector. On no-match
+   (256 bytes without a recognizable preamble — i.e. a host running an older wrapper): the bytes are
+   forwarded as-is and that host's run continues without a known remote PID. Backward-compatible.
 
    On signal cleanup, the runner does both:
    - `process.kill(-child.pid, 'SIGTERM')` for every local ssh client (existing behavior),
@@ -329,10 +333,10 @@ limits:
   pins the focus on that host for 3 seconds and shows a notice on the blank row under the header. A
   host that already finished gets nothing, and the notice says so. In a single-host run, the target
   is that host.
-- **Delivery.** An `@self` playbook leads its own process group, so the runner sends SIGINT to that
-  group. For a remote host, the runner runs `kill -USR1 <wrapper pid>` over a fresh ssh channel, as
-  it does for a remote kill, and the wrapper turns SIGUSR1 into a SIGINT for the playbook's process
-  group. When that ssh fails, the notice says the interrupt did not reach the host.
+- **Delivery.** The runner runs `kill -USR1 <wrapper pid>` over a fresh ssh channel, or through a
+  local `sh` for `@self`, as it does to kill a wrapper, and the wrapper turns SIGUSR1 into a SIGINT
+  for the playbook's process group. When that ssh fails, the notice says the interrupt did not reach
+  the host.
 - **Negotiation.** SIGUSR1's default action ends a process, so a wrapper without the handler would
   exit without cleaning up. The runner sets `PLAYBASH_WRAP_FEATURES=int`, and a wrapper that has the
   handler appends ` int` to its PID line and removes the variable from the playbook's environment. A
@@ -609,9 +613,8 @@ runs. Both go to stdout through `_playbash_show`, bold cyan when stdout is a ter
 2026-12-13, the look the dotfiles' `echoRun --bold` gave `upd`). The terminal is tested at each
 line, so a section redirected to a file stays plain there; a step that pipes its command, as
 `softwareupdate` does into `tee`, shows the line before the pipe. `NO_COLOR` and `PLAYBASH_NO_COLOR`
-turn off these and the colored events, by the rule `src/output.js` applies. An `@self` run starts
-the playbook on pipes, so its headings are plain. The colors are written out in `playbash.sh`:
-`options.bash` needs bash 4.
+turn off these and the colored events, by the rule `src/output.js` applies. The colors are written
+out in `playbash.sh`: `options.bash` needs bash 4.
 
 ### Package-manager steps
 
@@ -747,7 +750,7 @@ The runner sees one stream of output, so the helper marks it. `_playbash_mark` p
 failure, an OSC sequence of no known meaning that terminals ignore. `Cleaner.parts` cuts the output
 at the marks, and the marks stay out of the live view and `playbash log`. The helper prints them
 only under the runner and only when stdout is a terminal, so a section redirected to a file keeps
-clean text there. An `@self` run has no terminal and no marks, and shows the last lines of the run.
+clean text there.
 
 The last lines of the run also show when a playbook stopped before its `playbash_section_report`,
 such as at a password prompt: the reason is then outside the sections that failed.

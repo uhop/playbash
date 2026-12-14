@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # playbash-wrap.py — PTY wrapper used by the playbash runner to launch a
-# playbook on a remote host with a real controlling terminal AND robust
+# playbook on a host with a real controlling terminal AND robust
 # cleanup of the bash subtree on parent disconnect.
 #
 # Usage: python3 -u playbash-wrap.py <playbook-path> [args...]

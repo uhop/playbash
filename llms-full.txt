@@ -41,7 +41,7 @@ brew install uhop/tap/playbash
 - A string is a host's address, needed only when it differs from the name. An object with `address` is the same.
 - A group may name any group anywhere in the file; a cycle is an error, and removing an unknown name is an error.
 - A name holds only letters, digits, `.`, `_`, and `-`, and starts with a letter, a digit, or `_`.
-- On the command line, targets follow the same rules: `all,-web2`, `linux,@self`. `@self` is this machine, run locally with no SSH; any other name for this machine is skipped. A group can't name `@self`.
+- On the command line, targets follow the same rules: `all,-web2`, `linux,@self`. `@self` is this machine, run with no SSH through a local `sh` and otherwise like any other host (it needs `python3` too); any other name for this machine is skipped. A group can't name `@self`.
 
 ## Commands
 
@@ -106,7 +106,7 @@ source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
 
 Ctrl-C under the runner interrupts the running section; run by hand, one Ctrl-C ends the section and a second within 2 seconds ends the playbook.
 
-Headings and the package steps' command lines are bold cyan when stdout is a terminal, and the events a playbook run by hand prints are colored when stderr is one. `NO_COLOR` or `PLAYBASH_NO_COLOR` in the playbook's environment, with any value, turns both off. A remote run gives the playbook a terminal; an `@self` run doesn't, so its headings are plain.
+Headings and the package steps' command lines are bold cyan when stdout is a terminal, and the events a playbook run by hand prints are colored when stderr is one. `NO_COLOR` or `PLAYBASH_NO_COLOR` in the playbook's environment, with any value, turns both off. Under the runner a playbook always has a terminal, on `@self` too.
 
 The helper runs under bash 3.2, so a playbook that uses only it runs on a Mac's `/bin/bash`.
 
@@ -144,4 +144,4 @@ Each line of `$PLAYBASH_REPORT` is a JSON object:
 - `target`: what the event is about.
 - `step`: the step label at the time.
 
-The runner reads the file after the playbook exits, shows each host's events, and prints what two or more hosts share as one line: an action by its kind and target, a warning by its target and text. It shows a failed section once: not the `summary` event that repeats it, nor the outer section such an event names. Under each failed section it prints the last two lines that the section wrote, when the playbook has a terminal: always on a remote host, and not in an `@self` run. A host that failed for another reason shows the last lines of its run. Under a failed host it prints the command that opens the log, `playbash log HOST PLAYBOOK`, and the log's path.
+The runner reads the file after the playbook exits, shows each host's events, and prints what two or more hosts share as one line: an action by its kind and target, a warning by its target and text. It shows a failed section once: not the `summary` event that repeats it, nor the outer section such an event names. Under each failed section it prints the last two lines that the section wrote. A host that failed for another reason shows the last lines of its run. Under a failed host it prints the command that opens the log, `playbash log HOST PLAYBOOK`, and the log's path.

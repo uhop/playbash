@@ -71,6 +71,9 @@ function runs, which ESM allows.
    watches for password prompts, and forwards Ctrl-C to the running section.
 5. After the playbook exits, the runner fetches its JSON-lines report and prints the summary.
 
+An `@self` run takes the same steps through a local `sh` in place of ssh (`localAttempt`). It copies
+the staged files itself, and its playbook is this machine's, so nothing is pushed.
+
 ## Tests
 
 `tests/run-tests.sh` links the checkout into an isolated `HOME`, as npm links a package's `bin`, and

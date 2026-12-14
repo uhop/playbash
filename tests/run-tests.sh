@@ -866,6 +866,57 @@ check 'so does one stopped at a password prompt' has_line "$out" '  … [sudo] p
 check 'beside its failed section' test "$(under "$out" one)" = '    … broken'
 command rm -f "$HOME"/.local/bin/playbash-{lines,slowmark,dies,stops,asks}
 
+
+printf '=== @self runs like any other host ===\n'
+book like 'source "$PLAYBASH_LIBS/playbash.sh"
+[ -t 0 ] && [ -t 1 ] && echo "on a terminal"
+echo "TERM=${TERM-} PAGER=${PAGER-}"
+bad() { echo "no disk" >&2; return 1; }
+playbash_section one bad
+playbash_section_report'
+for host in inst @self; do
+  out=$(TERM=xterm on_hosts run "$host" like || true)
+  check "$host: a playbook has a terminal" has_line "$out" 'on a terminal'
+  check "$host: what it writes to stderr shows" has_line "$out" 'no disk'
+  check "$host: a failed section shows its last lines" test "$(under "$out" one)" = '    … no disk'
+  check "$host: a command has a terminal too" has_line "$(on_hosts exec "$host" -- '[ -t 1 ] && echo "a terminal"' || true)" 'a terminal'
+done
+# sshd sets no TERM either, and bash then says dumb.
+check 'no TERM of this terminal reaches a playbook here' has_line "$out" 'TERM=dumb PAGER=cat'
+cp "$pushed/hello.sh" "$pushed/it's two words.sh"
+check 'a path with a space and a quote runs here' \
+  matches "$(on_hosts push @self "$pushed/it's two words.sh" || true)" "hello ran on $self_name"
+book bare 'echo ran'
+chmod -x "$HOME/.local/bin/playbash-bare"
+check 'a playbook here without its exec bit fails' fails on_hosts run @self bare
+check 'and says why' showed 'not executable there'
+book asks 'printf "[sudo] password for me: " >/dev/tty; IFS= read -r -s word </dev/tty; echo; echo "it read $word"'
+out=$(time_limit node --input-type=module -e "
+  import {runLocally} from '$src/runner.js';
+  await runLocally({playbook: 'asks', hostName: 'me', sudoPassword: 'pw'});
+" 2>|"$work/stderr" || true)
+check '--sudo answers a prompt here' has_line "$out" 'it read pw'
+# Types a Ctrl-C at the live view once the first section runs.
+press_live() {
+  command rm -f "$work/steps.log"
+  { wait_step one && sleep 1 && printf '\003'; wait_step three; sleep 1; } |
+    STEPS="$work/steps.log" python3 -u "$wrapper" sh -c "$pb run -N $1 ctrlc" || true
+}
+for host in inst @self; do
+  out=$(press_live "$host")
+  check "$host: one Ctrl-C at the live view ends the running section" matches "$out" 'one .*interrupted'
+  check "$host: and the run goes on" test "$(steps)" = one,two,three
+done
+book stubborn 'trap "" TERM; echo $$ >|"$HOME/stubborn"; echo one >>"$STEPS"; while :; do sleep 0.2; done'
+command rm -f "$work/steps.log"
+STEPS="$work/steps.log" python3 -c "$own_group" "$HOME/.local/bin/playbash" run @self stubborn >/dev/null 2>|"$work/stderr" &
+runner_pid=$!
+wait_step one && kill -INT -- "-$runner_pid" || true
+wait "$runner_pid" || true
+sleep 0.5
+check 'a playbook that ignores SIGTERM ends with a cancelled run' fails kill -KILL "$(cat "$HOME/stubborn")"
+command rm -f "$HOME"/.local/bin/playbash-{like,bare,asks,stubborn}
+
 printf '=== the way to the log ===\n'
 out=$(on_hosts run inst nested || true)
 check 'a failed run prints the command that opens its log' has_line "$out" '  ↳ playbash log inst nested'
