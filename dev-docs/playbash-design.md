@@ -799,7 +799,9 @@ audit found or Eugene's ruling on it:
 - **A reader that quits stops only the printing** (Eugene, 2026-12-14). The run finishes, its log
   has the rest, and Ctrl-C or a closed terminal still cancels. 4.1.0 cancelled a run on one host and
   not one on several: Node learns of a closed pipe only when it writes to it, and a run on several
-  hosts prints nothing until its summary.
+  hosts prints nothing until its summary. So only a run on one host can say that it goes on. It does
+  so on stderr, and only on a terminal, since a prompt that doesn't come back looks stuck, and the
+  Ctrl-C it invites would cancel the run.
 - **`exec` on several hosts reads each host's output back from its log** for the summary, so it
   isn't held in memory.
 

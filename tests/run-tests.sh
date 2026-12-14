@@ -735,6 +735,10 @@ quitting exec -N inst -- "$six"
 check 'a command goes on as well' went_on "$HOSTS_DIR/inst" 0
 quitting run -N pair six
 check 'and a run on several hosts' went_on "$HOSTS_DIR/bare" 1
+out=$(terminal "$pb run -N inst six | head -1")
+check 'on a terminal, one line says that the run goes on' \
+  test "$(grep -c 'playbash: the reader quit; the run goes on, and Ctrl-C cancels it' <<<"$out")" = 1
+check 'and nothing more' test "$(wc -l <<<"$out" | tr -d ' ')" = 2
 quitting put -N inst "$work/hostbin/ssh" '~/after-quit'
 check 'a transfer ends well' test "$(cat "$work/status")" = 0
 (

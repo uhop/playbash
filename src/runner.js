@@ -838,6 +838,12 @@ async function runHostSingle({
         : null
   });
 
+  display.once('error', () => {
+    if (live && process.stderr.isTTY) {
+      process.stderr.write('playbash: the reader quit; the run goes on, and Ctrl-C cancels it\n');
+    }
+  });
+
   const outlet = new Outlet();
   let summary;
   try {
