@@ -48,6 +48,9 @@ In scope:
 
 - **What a playbook does.** A playbook runs with its user's rights on the target by design, and the
   operator writes or chooses it. That includes the bundled examples, which run package managers.
+  With `--sudo`, it includes what a playbook does as root after `sudo` accepts the password, and a
+  program on the target that poses as `sudo` to get it. Don't run a playbook or a utility that you
+  don't trust, least of all with `--sudo`.
 - **The breadth of a passwordless sudo or doas rule.** A rule that allows a command with any
   arguments lets that command run a root shell; the wiki's
   [sudo and doas guide](https://github.com/uhop/playbash/wiki/Passwordless-sudo-and-doas) names each
@@ -72,8 +75,8 @@ with `AV:N` is rescored, and its finding still counts.
 - Host, group, and playbook names are checked against a fixed character set, and paths in a remote
   command line are quoted.
 - Every SSH call runs with `BatchMode=yes`, so no SSH prompt reaches a host's output.
-- The `--sudo` password stays in memory: a run types it into a host's `sudo` or `doas` prompt, and
-  `put` and `get` hand it to that host's `sudo -S` on standard input.
+- The `--sudo` password stays in memory: a run types it only while a host's `sudo` or `doas` waits
+  for it, and `put` and `get` hand it to that host's `sudo -S` on standard input.
 - Staged files are written through a temporary file and a rename, and compared by SHA-256 before
   each run.
 

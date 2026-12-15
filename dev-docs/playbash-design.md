@@ -521,10 +521,27 @@ produces a clean "these N hosts need you" list rather than a wall of stderr.
   docs told users to raise `timestamp_timeout` on the host. A password is wrong when `sudo`, the
   Rust `sudo`, or `doas` says so in its own words (`REFUSED_RE`). A host whose sudoers changes the
   words gets up to three tries, as `sudo` allows, before it stops.
-- **The wrapper passes an answer on only while echo is off.** Through 4.1.0 a line of output that
-  looked like a prompt got the password typed with nobody reading it, and the terminal's echo put it
-  on the screen and in the log. A real prompt turns echo off first: checked on both kinds of `sudo`
-  and on `doas`, 2026-12-14. A program that does it just after its prompt has a second.
+- **The wrapper passes an answer on only while `sudo` or `doas` waits for it.** Through 4.1.0 a line
+  of output that looked like a prompt got the password typed with nobody reading it, and the
+  terminal's echo put it on the screen and in the log. The text says when to answer, and the wrapper
+  checks who asks:
+  - Echo is off, as a real prompt turns it off first. A program that does it just after its prompt
+    has a second. Echo alone proves little: `docker login` hides its input too, and a terminal
+    inside the playbook's, such as that of `ssh -t`, turns echo off outside for as long as it lives,
+    so plain output in it got the password and showed it.
+  - `ps` lists a `sudo` or `doas` on the playbook's terminal with no child. While it asks, it has
+    none; once it runs a command, it can keep echo off here for the command's own terminal. Checked
+    on 2026-12-15 at the prompts of `sudo`, the Rust `sudo`, `doas`, and Apple's `sudo`. A host that
+    hides other users' processes hides a `sudo`, which runs as root, so it gets no answer.
+
+  When the second passes, echo is still off, and the output ends inside a line, another program is
+  asking. The wrapper then prints the mark `ESC ] 7273 ; prompt BEL`, and the runner stops the host
+  with `needs password`, since nobody will answer.
+
+  A random `SUDO_PROMPT` for each run, answered by its text, was the first idea. `brew` drops that
+  variable, so a cask's own `sudo` would have stopped, and `doas` has no such setting. A process
+  that takes the name `sudo` still gets the password: a playbook's programs are trusted, and the
+  wiki says so (Eugene, 2026-12-15: patch it, document the rest, no advisory).
 
 The original v2 plan called for a Linux-only precise path inspecting `/proc/$pid/wchan` to flag
 descendants blocked in `tty_read` / `n_tty_read`. It was deferred during dogfooding — the cheap

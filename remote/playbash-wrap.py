@@ -6,11 +6,11 @@
 #
 # The runner stages it in ~/.cache/playbash-staging on each host and starts it
 # there over ssh; an @self run starts it here, through sh. It relays the
-# playbook's output to its stdout, and from its stdin only what answers a
-# password prompt. A signal ends the playbook with everything it started;
+# playbook's output to its stdout, and from its stdin only what answers sudo or
+# doas. A signal ends the playbook with everything it started;
 # SIGUSR1, the runner's single Ctrl-C, interrupts only its running section.
 
-import fcntl, locale, os, pty, select, signal, struct, sys, termios, time
+import fcntl, locale, os, pty, select, signal, struct, subprocess, sys, termios, time
 
 if len(sys.argv) < 2:
     sys.stderr.write("usage: playbash-wrap.py <playbook> [args...]\n")
@@ -86,19 +86,41 @@ p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
 if sys.platform == "linux":
     p.register(1, 0)  # POLLHUP and POLLERR come unasked
 
-# The --sudo password comes on stdin, and goes on only while echo is off, as it
-# is at a password prompt: output can look like a prompt, and with echo on the
-# password would show there and in the log. A program may turn echo off just
-# after it prompts, so an answer waits up to ANSWER_WAIT seconds.
+# The --sudo password comes on stdin, and goes on only while sudo or doas waits
+# for it: output can look like a prompt, and other programs ask for passwords of
+# their own. A program may turn echo off just after it prompts, so an answer
+# waits up to ANSWER_WAIT seconds.
 ANSWER_WAIT = 1
+ASKERS = {"sudo", "sudo-rs", "sudo.ws", "doas"}
 answer = b""
 answer_until = 0
+line_open = False  # as a prompt leaves its line
 
 def echo_is_off():
     try:
         return not termios.tcgetattr(fd)[3] & termios.ECHO
     except termios.error:
         return False
+
+# One of them on this terminal has no child while it asks. Once it runs a
+# command, it can keep echo off here for the command's own terminal.
+def sudo_asks():
+    try:
+        listed = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,tty=,comm="],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, COLUMNS="999"),  # a Mac cuts a long path to fit
+            timeout=5,
+        ).stdout.decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    rows = [row for row in (line.split(None, 3) for line in listed.splitlines()) if len(row) == 4]
+    here = {tty for number, _, tty, _ in rows if number == str(pid)}
+    parents = {parent for _, parent, _, _ in rows}
+    return any(
+        tty in here and number not in parents and os.path.basename(name) in ASKERS
+        for number, _, tty, name in rows
+    )
 
 stdin_open = True
 try:
@@ -109,7 +131,7 @@ except Exception:
 try:
     while not done:
         try:
-            events = p.poll(20 if answer else 1000)
+            events = p.poll(50 if answer else 1000)
         except InterruptedError:
             continue
         if any(efd == 1 for efd, _ in events):
@@ -148,6 +170,7 @@ try:
                     if not d:
                         done = True
                         break
+                    line_open = not d.endswith(b"\n")
                     try:
                         os.write(1, d)
                     except OSError:
@@ -156,7 +179,7 @@ try:
                 elif ev & (select.POLLHUP | select.POLLERR):
                     done = True
                     break
-        if answer and echo_is_off():
+        if answer and echo_is_off() and sudo_asks():
             try:
                 os.write(fd, answer)
             except OSError:
@@ -164,6 +187,12 @@ try:
             answer = b""
         elif answer and time.monotonic() > answer_until:
             answer = b""
+            if line_open and echo_is_off():
+                # Another program asks: the runner stops the host on this mark.
+                try:
+                    os.write(1, b"\x1b]7273;prompt\x07")
+                except OSError:
+                    _kill()
 finally:
     try:
         os.killpg(pid, signal.SIGTERM)

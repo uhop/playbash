@@ -63,7 +63,7 @@ Options:
 
 - `-n, --lines N`: live output lines (default 5; `exec` defaults to 0).
 - `-p, --parallel N`: hosts at a time (default 0, all).
-- `--sudo`: prompt once for a password and type it at every `sudo` or `doas` prompt of each host. Text that only looks like a prompt gets no password, since the wrapper passes it on only while echo is off. A refused password stops the host with `wrong password`. Without it, a host that asks for a password stops with `needs sudo`.
+- `--sudo`: prompt once for a password and type it at every `sudo` or `doas` prompt of each host. The wrapper types it only while a process named `sudo` or `doas` waits for it on the playbook's terminal with echo off. Another program's `Password:` prompt, such as that of `su` or `docker login`, or a `sudo` in a nested terminal (`ssh -t`), stops the host with `needs password`. Don't use it with playbooks or utilities you don't trust: after `sudo` accepts the password, the rest of the playbook can run commands as root. A refused password stops the host with `wrong password`. Without it, a host that asks for a password stops with `needs sudo`.
 - `--report`: print a plain-text summary of the actionable events on stdout (`run`, `push`).
 - `-N, --no-precheck`: skip the reach check before the run.
 

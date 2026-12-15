@@ -996,22 +996,28 @@ sleep 2
 check 'also here, when playbash is killed outright' gone "$orphan"
 
 printf '=== --sudo ===\n'
-# Asks as sudo does: echo off first, then the prompt, and three tries.
-printf '%s\n' '#!/usr/bin/env python3' 'import os, sys, termios' \
-  'tty = os.open("/dev/tty", os.O_RDWR)' \
-  'shown = termios.tcgetattr(tty)' \
-  'hidden = shown[:3] + [shown[3] & ~termios.ECHO] + shown[4:]' \
-  'for _ in range(3):' \
-  '    termios.tcsetattr(tty, termios.TCSAFLUSH, hidden)' \
-  '    os.write(tty, b"[sudo] password for me: ")' \
-  '    word = os.read(tty, 1024)' \
-  '    termios.tcsetattr(tty, termios.TCSAFLUSH, shown)' \
-  '    os.write(tty, b"\n")' \
-  '    open(os.environ["TRIES"], "a").write("one\n")' \
-  '    if word == "pä55\n".encode(): os.execvp(sys.argv[1], sys.argv[1:])' \
-  '    print(os.environ["REFUSAL"], flush=True)' \
-  'sys.exit("sudo: 3 incorrect password attempts")' >"$work/asksudo"
-chmod +x "$work/asksudo"
+# Asks as sudo does: echo off first, then the prompt, and three tries. The
+# process goes by the name that ran it, so links to bash stand in for programs.
+mkdir -p "$work/named"
+for name in sudo other; do ln -s "$(command -v bash)" "$work/named/$name"; done
+printf '%s\n' 'shown=$(stty -g </dev/tty)' \
+  'for _ in 1 2 3; do' \
+  '  stty -echo </dev/tty' \
+  '  printf "%s" "$ASKS" >/dev/tty' \
+  '  IFS= read -r word </dev/tty' \
+  '  stty "$shown" </dev/tty' \
+  '  echo >/dev/tty' \
+  '  echo one >>"$TRIES"' \
+  '  [[ $word != pä55 ]] || exec "$@"' \
+  '  echo "$REFUSAL"' \
+  'done' \
+  'echo "sudo: 3 incorrect password attempts" >&2' \
+  'exit 1' >"$work/asks"
+for name in sudo other; do
+  printf '%s\n' '#!/bin/sh' "exec '$work/named/$name' '$work/asks' \"\$@\"" >"$work/ask$name"
+  chmod +x "$work/ask$name"
+done
+export ASKS='[sudo] password for me: '
 export TRIES="$work/tries" REFUSAL='Sorry, try again.'
 # Runs playbook $1 here as --sudo does with the password $2.
 sudo_run() {
@@ -1043,6 +1049,30 @@ out=$(sudo_run prints pä55 || true)
 check 'what only looks like a prompt gets no answer' has_line "$out" 'done'
 check 'so no password shows' bash -c '! grep -q "pä55" <<<"$1"' _ "$out"
 check 'nor is one logged' bash -c '! grep -rq "pä55" "$1"' _ "$HOME/.cache/playbash/runs/me"
+# Runs playbook $1 and checks that the password went nowhere.
+no_password_for() {
+  out=$(sudo_run "$1" pä55 || true)
+  check '  no password typed' test ! -e "$TRIES"
+  check '  none shown' bash -c '! grep -q "pä55" <<<"$1"' _ "$out"
+  check '  none logged' bash -c '! grep -rq "pä55" "$1"' _ "$HOME/.cache/playbash/runs/me/$1"
+}
+printf '%s\n' 'import pty, sys' 'pty.spawn(sys.argv[1:])' >"$work/inside.py"
+book other "ASKS='Password: ' $work/askother echo signed in"
+no_password_for other
+check 'another program that asks for a password stops the host' matches "$out" '^✗ me other needs password'
+check 'and the summary says who asked' matches "$out" 'a program other than sudo or doas asked for a password'
+book inner "python3 $work/inside.py $work/asksudo echo signed in"
+no_password_for inner
+check 'so does sudo in a terminal inside the terminal' matches "$out" '^✗ me inner needs password'
+book innertext "python3 $work/inside.py bash -c 'echo Password:; sleep 1.5; echo done'"
+no_password_for innertext
+check 'plain output there stops nothing' has_line "$out" 'done'
+# As sudo does while it runs a command on a terminal of the command's own.
+printf '%s\n' 'shown=$(stty -g </dev/tty)' 'stty -echo </dev/tty' "bash -c 'echo Password:; IFS= read -r -t 2 typed </dev/tty; echo \"typed: \$typed\"'" \
+  'stty "$shown" </dev/tty' 'echo done' >"$work/runs"
+book running "'$work/named/sudo' '$work/runs'"
+no_password_for running
+check 'nor does the output of what sudo runs' has_line "$out" 'done'
 book leaves 'echo "Password:"; exit 5'
 # A busy runner hears of the prompt and of the playbook's end in one turn of its event loop.
 echo 'setInterval(() => { const t = Date.now(); while (Date.now() - t < 400); }, 1).unref();' >"$work/busy.mjs"
@@ -1069,8 +1099,8 @@ out=$(at_prompt '\003')
 check 'Ctrl-C at the prompt ends playbash' has_line "$out" 'status 130'
 check 'with nothing run' test ! -e "$TRIES"
 check 'and the terminal shows what is typed again' matches "$out" '(^|[ ;])echo([ ;]|$)'
-unset TRIES REFUSAL
-command rm -f "$HOME"/.local/bin/playbash-{twice,git,prints,leaves}
+unset TRIES REFUSAL ASKS
+command rm -f "$HOME"/.local/bin/playbash-{twice,git,prints,leaves,other,inner,innertext,running}
 
 printf '=== the way to the log ===\n'
 out=$(on_hosts run inst nested || true)

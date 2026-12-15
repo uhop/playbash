@@ -220,7 +220,8 @@ const FIRST_LINE_RE = /^__playbash_wrap_(?:pid (\d+)|noexec)\r?\n$/;
 // when that is set. Playbook steps are idempotent by contract, so a stopped run
 // needs no cleanup.
 
-// Prompts of sudo, opendoas, and of su, ssh, and the like. --sudo answers them.
+// Prompts of sudo, opendoas, and of su, ssh, and the like. With --sudo, the
+// wrapper passes the answer on to sudo and doas alone.
 const PASSWORD_PROMPT_RE =
   /\[sudo[^\]]*\]\s*[Pp]assword|^doas\s*\([^)]*\)\s*password|^Password:\s*$/gm;
 const STDIN_PROMPT_RE = new RegExp(
@@ -241,6 +242,11 @@ const NEEDS_SUDO = {
   word: 'needs sudo',
   kind: 'needs-sudo',
   msg: 'playbook prompted for password'
+};
+const OTHER_PROMPT = {
+  word: 'needs password',
+  kind: 'needs-password',
+  msg: 'a program other than sudo or doas asked for a password'
 };
 const WRONG_PASSWORD = {
   word: 'wrong password',
@@ -356,7 +362,6 @@ async function runHost({label, hostName, makeChild, getSidecarText, onChunk, sud
         if (!prompt) return;
         recent = recent.slice(prompt.index + prompt[0].length);
         answered = true;
-        // The wrapper passes it on only to a program that hides it.
         child.stdin.write(`${sudoPassword}\n`);
       };
 
@@ -383,7 +388,11 @@ async function runHost({label, hostName, makeChild, getSidecarText, onChunk, sud
         lastChunkAt = Date.now();
         let text = '';
         cleaner.parts(chunk).forEach((part, i) => {
-          if (i % 2) return takeMark(part);
+          if (i % 2) {
+            if (part === 'prompt') stop(OTHER_PROMPT);
+            else takeMark(part);
+            return;
+          }
           text += part;
           lines.feed(stripAnsi(part));
         });
