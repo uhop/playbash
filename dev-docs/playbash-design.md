@@ -661,8 +661,11 @@ passwordless rules can name them exactly; with `-y` they are `apt update`, `apt 
 `mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. Some macOS updates,
 usually macOS itself, make `softwareupdate` ask for a password, so that host stops with
 `needs sudo`; on the fleet that status is how a waiting macOS update shows, and it is installed at
-the Mac (Eugene, 2026-12-11). `tests/run-tests.sh` holds the command lines to these with stub
-managers and a stub `sudo`.
+the Mac (Eugene, 2026-12-11) or over SSH, with
+`sudo softwareupdate -i LABEL --user NAME --stdinpass -R`, which took the fleet's Mac from macOS
+27.2.1 to 27.3 on 2026-12-15. The step can't do that itself: `softwareupdate` refuses `-R` without
+root, and the restart would end the playbook. `tests/run-tests.sh` holds the command lines to these
+with stub managers and a stub `sudo`.
 
 The fleet's `upd`, `cln`, and `dcm`, which run outside playbash too, source the helper and the steps
 through `playbash --libs`, which prints the installed package's `remote/` folder (ruled 2026-12-11),
