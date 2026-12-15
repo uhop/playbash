@@ -139,7 +139,6 @@ Copy one to `~/.local/bin/playbash-NAME` to change it; that copy wins over the b
 
 Each line of `$PLAYBASH_REPORT` is a JSON object:
 
-- `ts`: ISO 8601 timestamp.
 - `level`: `info`, `warn`, `action`, or `error`.
 - `msg`: the message.
 - `kind`: for `action`: `reboot`, or another label of the playbook's choosing. The helper sets `section` on a failed section's `warn`, and `summary` on the `error` of `playbash_section_report`.

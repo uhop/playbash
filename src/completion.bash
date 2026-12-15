@@ -19,6 +19,29 @@ __playbash_complete_targets() {
   compopt -o nospace 2>/dev/null
 }
 
+# How many arguments stand between the subcommand $1 and the cursor, in
+# `position`: the options and their values aside.
+__playbash_position() {
+  local i word skip=
+  position=0
+  for ((i = 1; i < COMP_CWORD; ++i)); do
+    word="${COMP_WORDS[i]}"
+    if [[ -n "$skip" ]]; then skip=; continue; fi
+    case "$word" in
+      "$1") ;;
+      -n|--lines|-p|--parallel) skip=1 ;;
+      -*) ;;
+      *) ((++position)) ;;
+    esac
+  done
+}
+
+# Files, and folders with a trailing / to go on from.
+__playbash_complete_files() {
+  COMPREPLY=( $(compgen -f -- "$1") )
+  compopt -o filenames 2>/dev/null
+}
+
 _playbash() {
   local cur prev
   COMPREPLY=()
@@ -27,7 +50,7 @@ _playbash() {
 
   local subcommands="run push debug exec put get list hosts log doctor"
 
-  # Find the first subcommand-shaped token. Anything before it is options.
+  # Anything before the subcommand is options.
   local subcommand=""
   local i
   for ((i = 1; i < COMP_CWORD; i++)); do
@@ -49,6 +72,7 @@ _playbash() {
     return
   fi
 
+  local options="-p --parallel --sudo -N --no-precheck -h --help"
   case "$subcommand" in
     list|hosts|doctor)
       if [[ "$cur" == -* ]]; then
@@ -57,155 +81,41 @@ _playbash() {
       return
       ;;
     log)
-      COMPREPLY=( $(compgen -f -- "$cur") )
-      compopt -o filenames 2>/dev/null
+      __playbash_complete_files "$cur"
       return
       ;;
-    put)
-      # put <targets> <local-path> [<remote-path>]
-      case "$prev" in -p|--parallel) return ;; esac
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-p --parallel --sudo -N --no-precheck -h --help" -- "$cur") )
-        return
-      fi
-      local pos=0 skip_next=0
-      for ((i = 1; i < COMP_CWORD; i++)); do
-        local w="${COMP_WORDS[i]}"
-        if [[ "$skip_next" == "1" ]]; then skip_next=0; continue; fi
-        case "$w" in put) ;; -p|--parallel) skip_next=1 ;; -*) ;; *) ((pos++)) ;; esac
-      done
-      if [[ $pos -eq 0 ]]; then
-        __playbash_complete_targets "$cur"
-      elif [[ $pos -eq 1 || $pos -eq 2 ]]; then
-        # -o filenames so directory matches get a trailing / (no space) and
-        # the user can keep tab-completing into the tree.
-        COMPREPLY=( $(compgen -f -- "$cur") )
-        compopt -o filenames 2>/dev/null
-      fi
-      return
-      ;;
-    get)
-      # get <targets> <remote-path> [<local-path>]
-      case "$prev" in -p|--parallel) return ;; esac
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-p --parallel --sudo -N --no-precheck -h --help" -- "$cur") )
-        return
-      fi
-      local pos=0 skip_next=0
-      for ((i = 1; i < COMP_CWORD; i++)); do
-        local w="${COMP_WORDS[i]}"
-        if [[ "$skip_next" == "1" ]]; then skip_next=0; continue; fi
-        case "$w" in get) ;; -p|--parallel) skip_next=1 ;; -*) ;; *) ((pos++)) ;; esac
-      done
-      if [[ $pos -eq 0 ]]; then
-        __playbash_complete_targets "$cur"
-      elif [[ $pos -eq 1 || $pos -eq 2 ]]; then
-        # pos 1 is the remote path, pos 2 is the local destination. We
-        # complete both with the local filesystem: ssh-side completion
-        # would need a round trip, and most fleets share enough path
-        # structure (~/.config/, /etc/, /var/log/, ...) that the local
-        # FS is a useful proxy. Same convention as `put`.
-        # -o filenames so directories get a trailing / and tab continues.
-        COMPREPLY=( $(compgen -f -- "$cur") )
-        compopt -o filenames 2>/dev/null
-      fi
-      return
-      ;;
-    exec)
-      # exec <targets> <command...> — complete targets at pos 0, then stop.
-      case "$prev" in
-        -n|--lines|-p|--parallel) return ;;
-      esac
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-n --lines -p --parallel --sudo -N --no-precheck -h --help" -- "$cur") )
-        return
-      fi
-      # Count positional args (same logic as run/debug below).
-      local pos=0 skip_next=0
-      for ((i = 1; i < COMP_CWORD; i++)); do
-        local w="${COMP_WORDS[i]}"
-        if [[ "$skip_next" == "1" ]]; then skip_next=0; continue; fi
-        case "$w" in
-          exec) ;;
-          -n|--lines|-p|--parallel) skip_next=1 ;;
-          -*) ;;
-          *) ((pos++)) ;;
-        esac
-      done
-      if [[ $pos -eq 0 ]]; then
-        __playbash_complete_targets "$cur"
-      fi
-      return
+    exec) options="-n --lines -p --parallel --sudo -N --no-precheck -h --help" ;;
+    run|debug|push) options="-n --lines -p --parallel --sudo --report -N --no-precheck -h --help" ;;
+  esac
+
+  # These take a number, with nothing to offer.
+  case "$prev" in -n|--lines|-p|--parallel) return ;; esac
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=( $(compgen -W "$options" -- "$cur") )
+    return
+  fi
+
+  local position
+  __playbash_position "$subcommand"
+  if [[ $position -eq 0 ]]; then
+    __playbash_complete_targets "$cur"
+    return
+  fi
+  case "$subcommand" in
+    put|get)
+      # A remote path too is completed with this machine's files: most hosts of
+      # a fleet look alike, and asking one takes an ssh call for each Tab.
+      if [[ $position -le 2 ]]; then __playbash_complete_files "$cur"; fi
       ;;
     push)
-      # push <targets> <script-path> — targets at pos 0, file at pos 1.
-      case "$prev" in -n|--lines|-p|--parallel) return ;; esac
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-n --lines -p --parallel --sudo --report -N --no-precheck -h --help" -- "$cur") )
-        return
-      fi
-      local pos=0 skip_next=0
-      for ((i = 1; i < COMP_CWORD; i++)); do
-        local w="${COMP_WORDS[i]}"
-        if [[ "$skip_next" == "1" ]]; then skip_next=0; continue; fi
-        case "$w" in push) ;; -n|--lines|-p|--parallel) skip_next=1 ;; -*) ;; *) ((pos++)) ;; esac
-      done
-      if [[ $pos -eq 0 ]]; then
-        __playbash_complete_targets "$cur"
-      elif [[ $pos -eq 1 ]]; then
-        # -o filenames so directory playbooks (mydir/) keep tab-completing.
-        COMPREPLY=( $(compgen -f -- "$cur") )
-        compopt -o filenames 2>/dev/null
-      fi
-      return
+      if [[ $position -eq 1 ]]; then __playbash_complete_files "$cur"; fi
       ;;
     run|debug)
-      # Option values: -n/-p take a number, no completion to offer.
-      case "$prev" in
-        -n|--lines|-p|--parallel)
-          return
-          ;;
-      esac
-
-      # Count positional args before the cursor (skip subcommand + opt pairs).
-      local pos=0
-      local skip_next=0
-      for ((i = 1; i < COMP_CWORD; i++)); do
-        local w="${COMP_WORDS[i]}"
-        if [[ "$skip_next" == "1" ]]; then
-          skip_next=0
-          continue
-        fi
-        case "$w" in
-          run|debug) ;;
-          -n|--lines|-p|--parallel) skip_next=1 ;;
-          -*) ;;
-          *) ((pos++)) ;;
-        esac
-      done
-
-      # Option flag completion takes priority over positional shape.
-      if [[ "$cur" == -* ]]; then
-        COMPREPLY=( $(compgen -W "-n --lines -p --parallel --sudo --report -N --no-precheck -h --help" -- "$cur") )
-        return
-      fi
-
-      if [[ $pos -eq 0 ]]; then
-        __playbash_complete_targets "$cur"
-        return
-      fi
-
-      if [[ $pos -eq 1 ]]; then
-        # Path containing / → file completion (custom script or directory
-        # playbook). -o filenames so directories keep tab-completing.
-        if [[ "$cur" == */* ]]; then
-          COMPREPLY=( $(compgen -f -- "$cur") )
-          compopt -o filenames 2>/dev/null
-          return
-        fi
-        # Playbook name: the user's and the bundled examples, from playbash.
+      if [[ $position -ne 1 ]]; then return; fi
+      if [[ "$cur" == */* ]]; then
+        __playbash_complete_files "$cur"
+      else
         COMPREPLY=( $(compgen -W "$(playbash __complete-playbooks 2>/dev/null)" -- "$cur") )
-        return
       fi
       ;;
   esac

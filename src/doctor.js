@@ -30,7 +30,7 @@
 // failures and warnings, summary line at the bottom. Exit code 0 if no
 // failures (warns are OK), 1 otherwise.
 
-import {existsSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 
@@ -46,6 +46,7 @@ import {
   PLAYBOOK_PREFIX,
   PTY_WRAPPER
 } from './paths.js';
+import {humanSize, measureLogs} from './logs.js';
 import {shellQuote} from './shell-escape.js';
 import {parseHostNames} from './ssh-config.js';
 import {run} from './subprocess.js';
@@ -133,41 +134,6 @@ function classifySshError(stderr, timedOut) {
   // Generic fallback. Trim noisy first-line.
   const firstLine = stderr.split(/\r?\n/).find(l => l.trim()) || 'ssh failed';
   return {category: firstLine.trim().slice(0, 60), hint: undefined};
-}
-
-// --- log stats ---
-
-function logStats(dir) {
-  let files = 0,
-    bytes = 0;
-  const walk = d => {
-    let entries;
-    try {
-      entries = readdirSync(d, {withFileTypes: true});
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const p = join(d, e.name);
-      if (e.isDirectory()) {
-        walk(p);
-        continue;
-      }
-      try {
-        bytes += statSync(p).size;
-        files++;
-      } catch {}
-    }
-  };
-  walk(dir);
-  return {files, bytes};
-}
-
-function humanSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
 }
 
 // --- environment checks ---
@@ -382,13 +348,14 @@ async function checkEnv() {
   }
 
   // Run logs
-  const stats = logStats(LOG_DIR);
-  if (stats.files > 0) {
+  const logs = measureLogs();
+  if (logs.length > 0) {
+    const bytes = logs.reduce((sum, {size}) => sum + size, 0);
     checks.push(
       result(
         'run logs',
         'ok',
-        `${stats.files} file${stats.files === 1 ? '' : 's'}, ${humanSize(stats.bytes)} in ${LOG_DIR}`
+        `${logs.length} file${logs.length === 1 ? '' : 's'}, ${humanSize(bytes)} in ${LOG_DIR}`
       )
     );
   } else {

@@ -1,46 +1,32 @@
-// src/subprocess.js — tiny short-lived-subprocess helper.
-//
-// `run(cmd, args, {timeoutMs})` spawns a child, captures its stdout/stderr
-// as strings, and resolves with `{code, stdout, stderr, timedOut, error?}`.
-// Never throws. On spawn failure: `{code: -1, stderr: err.message, error}`.
-// On timeout: SIGKILLs the child and resolves with `timedOut: true`.
-//
-// Intended for the "run a tool, inspect its exit code and output" pattern
-// that shows up in operator-side checks (doctor.js) and pre-flight probes
-// (probeConnectivity in runner.js). Long-lived PTY/ssh children that stream
-// output to the user go through the `runHost` / `makeHostChild` path in
-// `runner.js` instead — those have very different lifetime and signal
-// requirements (detached process group, registry for SIGINT cleanup, etc.).
+// src/subprocess.js — run a tool for its exit code and output.
 
 import {spawn} from 'node:child_process';
 
-export function run(cmd, args, {timeoutMs} = {}) {
+// Never rejects: {code, stdout, stderr, timedOut}, with code -1 for a tool that
+// did not start or was killed past `timeoutMs`. `detached` keeps the
+// terminal's Ctrl-C away from it.
+export function run(cmd, args, {timeoutMs, detached = false} = {}) {
   return new Promise(resolve => {
     let stdout = '';
     let stderr = '';
-    let timedOut = false;
-    let proc;
-    try {
-      proc = spawn(cmd, args, {stdio: ['ignore', 'pipe', 'pipe']});
-    } catch (err) {
-      resolve({code: -1, stdout: '', stderr: err.message, error: err});
-      return;
-    }
+    let timer;
+    const proc = spawn(cmd, args, {stdio: ['ignore', 'pipe', 'pipe'], detached});
+    const end = (code, timedOut = false) => {
+      clearTimeout(timer);
+      resolve({code, stdout, stderr, timedOut});
+    };
     proc.stdout.on('data', c => (stdout += c));
     proc.stderr.on('data', c => (stderr += c));
-    proc.on('error', err => resolve({code: -1, stdout, stderr: stderr || err.message, error: err}));
-    let timer;
+    proc.on('error', err => {
+      stderr ||= err.message;
+      end(-1);
+    });
+    proc.on('close', code => end(code ?? -1));
     if (timeoutMs) {
       timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          proc.kill('SIGKILL');
-        } catch {}
+        proc.kill('SIGKILL');
+        end(-1, true);
       }, timeoutMs);
     }
-    proc.on('close', code => {
-      if (timer) clearTimeout(timer);
-      resolve({code: code ?? -1, stdout, stderr, timedOut});
-    });
   });
 }

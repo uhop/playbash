@@ -123,9 +123,7 @@ export class Cleaner {
 
 export const plainText = text => new Cleaner(false).feed(Buffer.from(text));
 
-// Truncate to `width` visible columns, copying ANSI codes through
-// verbatim (they take zero columns). Always closes with a reset to
-// avoid bleeding colors past the rectangle edge.
+// Cut to `width` visible columns. Colors stay, and end with the line.
 export function truncateToWidth(s, width) {
   if (visibleLength(s) <= width) return s;
   let out = '';
@@ -148,17 +146,11 @@ export function truncateToWidth(s, width) {
 
 // --- status line ---
 
-// Short error / status messages shown after a ✗ glyph on a one-line row.
-// 60 chars is the widest we'll render before truncating; long stack-trace-y
-// error messages get cut off with an ellipsis so the reader can see at a
-// glance that the tail was elided rather than suspecting it's the whole
-// message. Callers use `truncateStatus` rather than hand-rolling the slice.
-export const STATUS_WORD_MAX_LEN = 60;
-
+// An error's first line, short enough for a host's row.
+const STATUS_MAX = 60;
 export function truncateStatus(text) {
   const msg = text.split(/\r?\n/, 1)[0];
-  if (msg.length <= STATUS_WORD_MAX_LEN) return msg;
-  return msg.slice(0, STATUS_WORD_MAX_LEN - 1) + '…';
+  return msg.length > STATUS_MAX ? msg.slice(0, STATUS_MAX - 1) + '…' : msg;
 }
 
 export function buildStatusLine({ok, hostName, playbook, label, status, elapsed}) {

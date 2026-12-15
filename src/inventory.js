@@ -1,9 +1,5 @@
-// src/inventory.js — inventory loading, target resolution, self detection.
-//
-// Pure(ish) module: no UI, no spawning. Throws via die() on user errors
-// (invalid JSON, unknown groups, etc.) which exits with the same exit
-// code the runner uses elsewhere — these are user-facing errors that
-// belong on stderr regardless of which call site triggers them.
+// src/inventory.js — the inventory, target lists, and which host is this one.
+// An error in either is the user's, and ends playbash.
 
 import {existsSync, readFileSync} from 'node:fs';
 import {homedir, hostname, networkInterfaces} from 'node:os';
@@ -13,8 +9,6 @@ import {lookup as dnsLookup} from 'node:dns/promises';
 import {die} from './errors.js';
 
 export const INVENTORY_PATH = join(homedir(), '.config', 'playbash', 'inventory.json');
-
-// --- Inventory ---
 
 // A string (or {"address": ...}) gives a host's ssh address; an array is a group. A group
 // member names a group or a host, and `-name` removes one. A member that names no group
@@ -172,42 +166,18 @@ export async function filterSelf(targets) {
   }
   return {targets: kept, skipped};
 }
-// --- Self detection ---
 
-// Set of IPs bound to any local interface, plus the loopback ranges.
-// Computed once on demand.
-let _localIps = null;
-function localIpSet() {
-  if (_localIps) return _localIps;
-  const set = new Set();
-  const ifaces = networkInterfaces();
-  for (const list of Object.values(ifaces)) {
-    if (!list) continue;
-    for (const i of list) set.add(i.address);
-  }
-  // Loopback families. We don't enumerate 127.0.0.0/8 — just check the
-  // prefix at lookup time. ::1 is added explicitly.
-  set.add('::1');
-  _localIps = set;
-  return set;
-}
+// --- self detection ---
 
-function isLoopback(ip) {
-  if (!ip) return false;
-  if (ip === '::1') return true;
-  return ip.startsWith('127.');
-}
-
-// Resolve `address` (a hostname or IP literal) and return true if it
-// points at a local interface. DNS failure → false (conservative).
+// Whether a name or an IP address leads to this machine. One that doesn't
+// resolve is taken for another host.
 export async function isSelfAddress(address) {
   let ip;
   try {
-    const res = await dnsLookup(address);
-    ip = res.address;
+    ({address: ip} = await dnsLookup(address));
   } catch {
     return false;
   }
-  if (isLoopback(ip)) return true;
-  return localIpSet().has(ip);
+  if (ip === '::1' || ip.startsWith('127.')) return true;
+  return Object.values(networkInterfaces()).some(list => list.some(i => i.address === ip));
 }

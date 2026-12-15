@@ -1,11 +1,4 @@
-// src/transfer.js — `playbash put` / `playbash get` file transfer.
-//
-// User-facing single-file and tar-based directory transfer with the same
-// fan-out, status-board, and offline-detection UX as the playbook commands.
-// Both subcommands take a pre-validated target list (computed by the
-// dispatcher's resolveAndValidate) as their first argument, so this module
-// has no dependency on parseArgs / CLI globals.
-//
+// src/transfer.js — `playbash put` and `playbash get`, for files and folders.
 // Content streams both ways, so a file's size never matters to memory.
 
 import {randomBytes} from 'node:crypto';
@@ -28,23 +21,14 @@ import {createZstdCompress, createZstdDecompress} from 'node:zlib';
 
 import {COLOR, buildStatusLine, finish, show, truncateStatus} from './output.js';
 import {die} from './errors.js';
-import {isSelfAddress} from './inventory.js';
-import {expandTemplate, runFanout} from './runner.js';
+import {forHost, runTransfers} from './runner.js';
 import {shellQuote, shellQuotePath} from './shell-escape.js';
 import {failureText, localRun, sshRun, tarFolder, untarInto} from './staging.js';
 import {hostHasZstd} from './capabilities.js';
 
-// Bash expands `~` and `~user` on the command line BEFORE playbash sees the
-// argument, so `playbash put all foo ~/.config/bar` arrives as
-// `... /home/eugene/.config/bar`. That literal absolute path then fails on
-// any host where the operator's local home prefix doesn't exist (macOS uses
-// /Users/<name>; a Mac in the fleet was the trigger). Detect the operator's
-// local home prefix and rewrite to a literal `~`, so the remote shell
-// expands it per-target. The remote path resolution belongs on the remote.
-//
-// Only intended for the user-supplied remote path argument of put/get.
-// Local paths and the runner's own remote paths (which already use a
-// literal `~/...`) are unaffected.
+// The shell expands `~` in an argument before playbash sees it, to this
+// machine's home, which another host need not have (a Mac's is in /Users). So
+// that prefix of a remote path goes back to `~`, for the host to expand.
 function normalizeRemotePath(path) {
   const home = homedir();
   if (path === home) return '~';
@@ -52,14 +36,12 @@ function normalizeRemotePath(path) {
   return path;
 }
 
-// The shell a transfer runs its commands in. `@self` is `localhost`, which
-// known_hosts need not list, so this machine gets a local sh, as `exec` and
-// `run` already do; compression only pays across the wire.
-async function shellFor(address, hostName) {
-  if (await isSelfAddress(address)) return {run: localRun, compress: false};
+// The shell a transfer runs its commands in; compression pays only on a wire.
+async function shellFor({name, address, isSelf}) {
+  if (isSelf) return {run: localRun, compress: false};
   return {
     run: (cmd, options) => sshRun(address, cmd, options),
-    compress: await hostHasZstd(address, hostName)
+    compress: await hostHasZstd(address, name)
   };
 }
 
@@ -177,118 +159,74 @@ async function writeLocal(path, mode, fill) {
   }
 }
 
-// Single-host transfer wrapper (shared by put/get). Prints status line and
-// exits the process on failure (the only fast path that doesn't go through
-// the StatusBoard, since one target doesn't need a board).
-async function runTransferSingle(target, mode, transferFn) {
+// Run `transfer` for every target, one with no status board.
+async function transferAll(label, validated, transfer) {
+  const {targets, offline} = validated;
+  if (targets.length > 1 || offline.has(targets[0].name)) {
+    await runTransfers(label, validated, transfer);
+    return;
+  }
+  const [target] = targets;
   const start = Date.now();
-  const seconds = () => ((Date.now() - start) / 1000).toFixed(1);
-  try {
-    const msg = await transferFn(target.name, target.address);
+  const showStatus = (ok, status) =>
     show(
       buildStatusLine({
-        ok: true,
+        ok,
         hostName: target.name,
-        playbook: mode,
-        label: null,
-        status: '',
-        elapsed: seconds()
-      }) + '\n'
-    );
-    if (msg) show(`  ${COLOR.dim}${msg}${COLOR.reset}\n`);
-  } catch (err) {
-    const status = truncateStatus(err.message);
-    show(
-      buildStatusLine({
-        ok: false,
-        hostName: target.name,
-        playbook: mode,
-        label: null,
+        playbook: label,
         status,
-        elapsed: seconds()
+        elapsed: ((Date.now() - start) / 1000).toFixed(1)
       }) + '\n'
     );
-    if (status !== err.message) {
-      for (const line of err.message.split(/\r?\n/)) show(`  ${line}\n`);
+  try {
+    const message = await transfer(target);
+    showStatus(true, '');
+    show(`  ${COLOR.dim}${message}${COLOR.reset}\n`);
+  } catch ({message}) {
+    const status = truncateStatus(message);
+    showStatus(false, status);
+    if (status !== message) {
+      for (const line of message.split(/\r?\n/)) show(`  ${line}\n`);
     }
     await finish(1);
   }
 }
 
-// Upload a file or directory to one or more targets.
-//
-// `validated` is the {targets, offlineNames, parallelLimit, ...} bundle
-// produced by the dispatcher's resolveAndValidate — having the dispatcher
-// pre-validate keeps this module free of CLI-global dependencies.
-export async function cmdPut(validated, localPathTemplate, remotePathArg, sudoPassword) {
-  // Normalize the operator-side home prefix so the remote shell does the
-  // home resolution per-target (see normalizeRemotePath). Local path is
-  // operator-side and is left untouched.
-  const remoteTemplate = normalizeRemotePath(remotePathArg || localPathTemplate);
-  const hasLocalTemplate = localPathTemplate.includes('{host}');
-  if (!hasLocalTemplate && !existsSync(localPathTemplate))
-    die(`local path not found: ${localPathTemplate}`);
-  const {targets, offlineNames, offlineReasons, parallelLimit} = validated;
-  const local = hasLocalTemplate ? null : statSync(localPathTemplate);
-  const piped = local && !local.isFile() && !local.isDirectory() && readFileSync(localPathTemplate);
+// Both take the targets that bin/playbash resolved and checked.
 
-  const doPut = async (hostName, address) => {
-    const lp = expandTemplate(localPathTemplate, {host: hostName});
-    if (!existsSync(lp)) {
-      if (hasLocalTemplate) return 'skipped (file not found)';
-      throw new Error(`not found: ${lp}`);
+export async function cmdPut(validated, localTemplate, remoteArg, sudoPassword) {
+  const remoteTemplate = normalizeRemotePath(remoteArg || localTemplate);
+  const perHost = localTemplate.includes('{host}');
+  if (!perHost && !existsSync(localTemplate)) die(`local path not found: ${localTemplate}`);
+  const local = perHost ? null : statSync(localTemplate);
+  const piped = local && !local.isFile() && !local.isDirectory() && readFileSync(localTemplate);
+
+  await transferAll('put', validated, async target => {
+    const from = forHost(localTemplate, target.name);
+    if (!existsSync(from)) {
+      if (perHost) return 'skipped (file not found)';
+      throw new Error(`not found: ${from}`);
     }
-    const isDir = statSync(lp).isDirectory();
-    const rp = expandTemplate(
-      remoteTemplate.endsWith('/') && !isDir ? remoteTemplate + basename(lp) : remoteTemplate,
-      {host: hostName}
-    );
-    await putOne(await shellFor(address, hostName), lp, rp, piped, sudoPassword);
-    return `${lp} → ${rp}`;
-  };
-
-  if (targets.length === 1 && !offlineNames.has(targets[0].name)) {
-    await runTransferSingle(targets[0], 'put', doPut);
-  } else {
-    await runFanout({
-      targets,
-      parallelLimit,
-      offlineNames,
-      offlineReasons,
-      transfer: {label: 'put', fn: doPut}
-    });
-  }
+    const intoFolder = remoteTemplate.endsWith('/') && !statSync(from).isDirectory();
+    const to = forHost(remoteTemplate, target.name) + (intoFolder ? basename(from) : '');
+    await putOne(await shellFor(target), from, to, piped, sudoPassword);
+    return `${from} → ${to}`;
+  });
 }
 
-// Download a file or directory from one or more targets.
-export async function cmdGet(validated, remoteTemplateArg, localPathArg, sudoPassword) {
-  // Normalize the operator-side home prefix so the remote shell does the
-  // home resolution per-target (see normalizeRemotePath).
-  const remoteTemplate = normalizeRemotePath(remoteTemplateArg);
-  const {targets, offlineNames, offlineReasons, parallelLimit} = validated;
-  const remoteBase = basename(remoteTemplate);
-  const defaultLocal = targets.length === 1 ? remoteBase : `{host}-${remoteBase}`;
-  const localTemplate = localPathArg || defaultLocal;
-  if (targets.length > 1 && !localTemplate.includes('{host}')) {
+export async function cmdGet(validated, remoteArg, localArg, sudoPassword) {
+  const remoteTemplate = normalizeRemotePath(remoteArg);
+  const several = validated.targets.length > 1;
+  const base = basename(remoteTemplate);
+  const localTemplate = localArg || (several ? `{host}-${base}` : base);
+  if (several && !localTemplate.includes('{host}')) {
     die(`multiple targets require {host} in the local path to avoid overwrites`);
   }
 
-  const doGet = async (hostName, address) => {
-    const rp = expandTemplate(remoteTemplate, {host: hostName});
-    const lp = expandTemplate(localTemplate, {host: hostName});
-    await getOne(await shellFor(address, hostName), rp, lp, sudoPassword);
-    return `${rp} → ${lp}`;
-  };
-
-  if (targets.length === 1 && !offlineNames.has(targets[0].name)) {
-    await runTransferSingle(targets[0], 'get', doGet);
-  } else {
-    await runFanout({
-      targets,
-      parallelLimit,
-      offlineNames,
-      offlineReasons,
-      transfer: {label: 'get', fn: doGet}
-    });
-  }
+  await transferAll('get', validated, async target => {
+    const from = forHost(remoteTemplate, target.name);
+    const to = forHost(localTemplate, target.name);
+    await getOne(await shellFor(target), from, to, sudoPassword);
+    return `${from} → ${to}`;
+  });
 }

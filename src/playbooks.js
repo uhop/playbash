@@ -45,9 +45,8 @@ export function requirePlaybook(name) {
 // Every name this machine can run, sorted, as {name, bundled}; the user's own
 // copy hides a bundled example of the same name.
 export function listPlaybooks() {
-  // Defensive: ignore any `.js` file that happens to share the prefix.
   const own = entries(PLAYBOOK_DIR)
-    .filter(f => f.startsWith(PLAYBOOK_PREFIX) && !f.endsWith('.js'))
+    .filter(f => f.startsWith(PLAYBOOK_PREFIX))
     .map(f => f.slice(PLAYBOOK_PREFIX.length));
   const mine = new Set(own);
   const bundled = entries(EXAMPLES_DIR).filter(name => !mine.has(name));

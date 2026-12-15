@@ -9,8 +9,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 import {
   probeConnectivity,
   runFanout,
-  runLocally,
-  runRemote,
+  runSingle,
   validateCustomPlaybookPath
 } from '../src/runner.js';
 import {
@@ -26,15 +25,11 @@ import {
 import {cmdGet, cmdPut} from '../src/transfer.js';
 import {die} from '../src/errors.js';
 import {COLOR, show, showOn} from '../src/output.js';
-import {filterSelf, isSelfAddress, loadInventory, resolveTargets} from '../src/inventory.js';
+import {filterSelf, loadInventory, resolveTargets} from '../src/inventory.js';
 import {runDoctor} from '../src/doctor.js';
 import {REMOTE_DIR} from '../src/paths.js';
 
-// Hard dependencies: playbash spawns ssh on every remote operation and tar
-// for the directory-transfer pipelines in put/get. Catch missing tools
-// once at startup instead of letting each spawn fail with ENOENT mid-run.
-// Matches the deps::need pattern used by the bash utilities (single
-// aggregate diagnostic line, plain stderr, exit 1).
+// Said at once and together, before a run fails half way for want of one.
 {
   const missing = ['ssh', 'tar'].filter(
     t => spawnSync('sh', ['-c', `command -v ${t}`], {stdio: 'ignore'}).status !== 0
@@ -121,7 +116,7 @@ try {
   die(err.message);
 }
 
-// null when the user didn't pass -n; a validated number otherwise.
+// null without -n.
 const linesFlag =
   values.lines != null
     ? (() => {
@@ -157,25 +152,11 @@ if (values.report && ['run', 'push', 'debug'].includes(positionals[0])) showOn(p
 if (positionals.length === 0) die(USAGE);
 const [command, ...rest] = positionals;
 
-// Pick the right execution backend for the user's target argument. The
-// argument may be a single name or a comma-separated list mixing host
-// names, group names (`all` among them), removals, and `@self`.
-//
-// Decision tree:
-//   - If the resolved-and-self-filtered list is empty, refuse.
-//   - If length is 1: existing single-host pipeline.
-//   - If length > 1: fan-out path (StatusBoard, parallel runs, aggregated
-//     summary).
-//   - Either way, a target that is this machine runs only as `@self`;
-//     any other name for it is dropped with a one-line dim notice, and
-//     a list of nothing else is refused.
-// Shared target validation: resolve, self-filter, empty-check, precheck,
-// offline detection. Used by dispatch, put, and get. Returns validated
-// {inventory, resolved, targets, offlineNames, parallelLimit} or dies.
+// Resolve the target list, drop this machine's other names, and find the hosts
+// that ssh can't reach. Returns {targets, offline, parallelLimit}, or dies.
 async function resolveAndValidate(targetArg) {
-  const inventory = loadInventory();
-  const resolved = resolveTargets(targetArg, inventory);
-  const {targets, skipped} = await filterSelf(resolved);
+  const {targets, skipped} = await filterSelf(resolveTargets(targetArg, loadInventory()));
+  const hasSelf = targets.some(t => t.isSelf);
 
   if (targets.length === 0) {
     if (skipped.length > 0) die(`all targets resolved to self; add @self to include`);
@@ -183,31 +164,20 @@ async function resolveAndValidate(targetArg) {
   }
 
   // With @self in the list, a skipped name is this machine under another name.
-  if (skipped.length > 0 && !targets.some(t => t.isSelf)) {
+  if (skipped.length > 0 && !hasSelf) {
     show(
       `${COLOR.dim}· skipping self (${skipped.join(', ')}); add @self to include${COLOR.reset}\n`
     );
   }
 
-  const offlineNames = new Set();
-  const offlineReasons = new Map(); // name → short reason from ssh stderr
-  if (!values['no-precheck']) {
-    // @self targets run locally — skip the SSH connectivity check for them.
-    const remoteTargets = targets.filter(t => !t.isSelf);
-    if (remoteTargets.length > 0) {
-      const {offline, reasons} = await probeConnectivity(remoteTargets);
-      for (const t of offline) offlineNames.add(t.name);
-      for (const [name, reason] of reasons) offlineReasons.set(name, reason);
-      if (offlineNames.size > 0) {
-        const labels = [...offlineNames].map(n => {
-          const r = offlineReasons.get(n);
-          return r && r !== 'offline' ? `${n} (${r})` : n;
-        });
-        show(`${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`);
-      }
-      if (offlineNames.size === remoteTargets.length && !targets.some(t => t.isSelf))
-        die('all targets are unreachable');
-    }
+  const remote = values['no-precheck'] ? [] : targets.filter(t => !t.isSelf);
+  const offline = await probeConnectivity(remote);
+  if (offline.size > 0) {
+    const labels = [...offline].map(([name, reason]) =>
+      reason === 'offline' ? name : `${name} (${reason})`
+    );
+    show(`${COLOR.dim}· offline: ${labels.join(', ')}${COLOR.reset}\n`);
+    if (offline.size === targets.length) die('all targets are unreachable');
   }
 
   const parallelLimit = parseInt(values.parallel, 10);
@@ -215,7 +185,7 @@ async function resolveAndValidate(targetArg) {
     die(`--parallel must be a non-negative integer (0 = unlimited)`);
   }
 
-  return {inventory, resolved, targets, offlineNames, offlineReasons, parallelLimit};
+  return {targets, offline, parallelLimit};
 }
 
 // Prompt the operator for a password with echo disabled. Reads from
@@ -243,50 +213,25 @@ function promptPassword() {
   return typed.stdout.toString().replace(/\r?\n$/, '');
 }
 
-// Shared dispatcher for `run`, `push`, `debug`, and `exec`.
-async function dispatch({job, targetArg, rectHeight, verbose, report, push, sudoPassword}) {
-  const {targets, offlineNames, offlineReasons, parallelLimit} =
-    await resolveAndValidate(targetArg);
-
-  // Pick single-host vs fan-out based on the *post-self-filter* target
-  // count. A two-host call where one target is self and @self is not in
-  // the list has resolved.length === 2 but targets.length === 1; it should
-  // use the single-host pipeline (live rectangle) on the one real host,
-  // not the status board.
-  if (targets.length === 1) {
-    const only = targets[0];
-    // With targets.length === 1, the target is either non-self (filterSelf
-    // left it alone) or the @self entry, whose address is localhost.
-    const isSelf = await isSelfAddress(only.address);
-    if (isSelf) {
-      await runLocally({...job, hostName: only.name, rectHeight, verbose, report, sudoPassword});
-    } else {
-      await runRemote({
-        ...job,
-        hostName: only.name,
-        address: only.address,
-        rectHeight,
-        verbose,
-        report,
-        push,
-        sudoPassword
-      });
+// The job for a playbook at a path, or at one path for each host. A path with no
+// {host} in it is checked here, before anything runs.
+function jobAt(path) {
+  let kind = 'templated';
+  if (!path.includes('{host}')) {
+    try {
+      kind = validateCustomPlaybookPath(path);
+    } catch (err) {
+      die(err.message);
     }
-    return;
   }
+  return {job: {playbook: basename(path.replace(/\/+$/, '')), customPath: path, push: true}, kind};
+}
 
-  await runFanout({
-    ...job,
-    targets,
-    rectHeight,
-    verbose,
-    report,
-    parallelLimit,
-    push,
-    offlineNames,
-    offlineReasons,
-    sudoPassword
-  });
+async function dispatch(job, targetArg, view) {
+  job.sudoPassword = values.sudo ? promptPassword() : null;
+  const validated = await resolveAndValidate(targetArg);
+  if (validated.targets.length > 1) await runFanout(job, validated, view);
+  else await runSingle(job, validated.targets[0], view);
 }
 
 switch (command) {
@@ -316,84 +261,41 @@ switch (command) {
     }
     break;
   }
+  // The two that bash completion calls, not in USAGE.
   case '__complete-targets': {
-    // Hidden helper for the bash completion script. Not in USAGE.
     cmdCompleteTargets();
     break;
   }
   case '__complete-playbooks': {
-    // Hidden helper for the bash completion script. Not in USAGE.
     cmdCompletePlaybooks();
     break;
   }
   case 'run':
   case 'debug': {
     if (rest.length !== 2) die(`${command} takes <targets> <playbook>\n${USAGE}`);
-    const [targetArg, playbookArg] = rest;
-    const isCustomPath = playbookArg.includes('/');
-    // Captured here once and passed via the job as `customPathKind`;
-    // `prepareRemoteJob` trusts it when set and skips its own validation,
-    // so non-templated paths don't re-stat per host. Stays null for
-    // templated paths — those defer validation to per-host expansion.
-    let customPathKind = null;
-    if (isCustomPath) {
-      if (!playbookArg.includes('{host}')) {
-        try {
-          customPathKind = validateCustomPlaybookPath(playbookArg);
-        } catch (err) {
-          die(err.message);
-        }
-        show(
-          customPathKind === 'dir'
-            ? `${COLOR.dim}· ${playbookArg} is a directory playbook — using push mode${COLOR.reset}\n`
-            : `${COLOR.dim}· ${playbookArg} is a file path — using push mode${COLOR.reset}\n`
-        );
-      } else {
-        show(`${COLOR.dim}· ${playbookArg} is a templated path — using push mode${COLOR.reset}\n`);
-      }
-    } else {
-      if (!/^[a-zA-Z0-9._-]+$/.test(playbookArg)) die(`invalid playbook name "${playbookArg}"`);
+    const [targetArg, name] = rest;
+    let job = {playbook: name};
+    if (name.includes('/')) {
+      let kind;
+      ({job, kind} = jobAt(name));
+      const what = {file: 'file path', dir: 'directory playbook', templated: 'templated path'};
+      show(`${COLOR.dim}· ${name} is a ${what[kind]} — using push mode${COLOR.reset}\n`);
+    } else if (!/^[a-zA-Z0-9._-]+$/.test(name)) {
+      die(`invalid playbook name "${name}"`);
     }
-    const playbook = isCustomPath ? basename(playbookArg.replace(/\/+$/, '')) : playbookArg;
-    const customPath = isCustomPath ? playbookArg : null;
-    if (command === 'debug' && linesFlag != null)
-      die('debug does not accept -n — use "run <targets> <playbook> -n N" for a rectangle');
-    const rectHeight = command === 'debug' ? 0 : (linesFlag ?? 5);
     const verbose = command === 'debug';
-    const sudoPassword = values.sudo ? promptPassword() : null;
-    await dispatch({
-      job: {playbook, customPath, customPathKind},
-      targetArg,
-      rectHeight,
-      verbose,
-      report: values.report,
-      push: isCustomPath,
-      sudoPassword
-    });
+    if (verbose && linesFlag != null)
+      die('debug does not accept -n — use "run <targets> <playbook> -n N" for a rectangle');
+    const rectHeight = verbose ? 0 : (linesFlag ?? 5);
+    await dispatch(job, targetArg, {rectHeight, verbose, report: values.report});
     break;
   }
   case 'push': {
     if (rest.length !== 2) die(`push takes <targets> <script-path>\n${USAGE}`);
-    const [targetArg, scriptPath] = rest;
-    let customPathKind = null;
-    if (!scriptPath.includes('{host}')) {
-      try {
-        customPathKind = validateCustomPlaybookPath(scriptPath);
-      } catch (err) {
-        die(err.message);
-      }
-    }
-    const playbook = basename(scriptPath.replace(/\/+$/, ''));
-    const rectHeight = linesFlag ?? 5;
-    const sudoPassword = values.sudo ? promptPassword() : null;
-    await dispatch({
-      job: {playbook, customPath: scriptPath, customPathKind},
-      targetArg,
-      rectHeight,
-      verbose: false,
-      report: values.report,
-      push: true,
-      sudoPassword
+    const [targetArg, path] = rest;
+    await dispatch(jobAt(path).job, targetArg, {
+      rectHeight: linesFlag ?? 5,
+      report: values.report
     });
     break;
   }
@@ -402,16 +304,7 @@ switch (command) {
     const [targetArg, ...cmdParts] = rest;
     const command = cmdParts.join(' ');
     if (!command) die(`exec requires a command after the target\n${USAGE}`);
-    const rectHeight = linesFlag ?? 0;
-    const sudoPassword = values.sudo ? promptPassword() : null;
-    await dispatch({
-      job: {command},
-      targetArg,
-      rectHeight,
-      verbose: false,
-      push: false,
-      sudoPassword
-    });
+    await dispatch({command}, targetArg, {rectHeight: linesFlag ?? 0});
     break;
   }
   case 'put': {

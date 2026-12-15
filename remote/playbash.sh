@@ -8,17 +8,11 @@
 #     playbash_warn "package X held back" --target apt
 #     playbash_reboot "kernel updated to 6.17.2"
 #
-# When $PLAYBASH_REPORT is set (the runner sets it), helpers append a JSON
-# object per line to that file. When unset (manual debugging), helpers
-# pretty-print to stderr instead. Either way, helpers never fail the
-# playbook — they swallow their own errors.
+# Under the runner, which sets $PLAYBASH_REPORT, each event goes to that file as
+# a line of JSON. By hand it prints to stderr. No helper fails the playbook.
+# Nothing locks the file, so a helper in a background job can garble it.
 #
-# Note: this library does not use flock. Playbooks are single-process; if
-# one ever forks helper calls into background jobs with `&`, it must
-# serialize them itself.
-#
-# Note: this library deliberately does NOT depend on options.bash, whose
-# color files need bash 4; the few colors used here are written out below.
+# Not built on options.bash, whose color files need bash 4.
 
 : "${PLAYBASH_LIBS:=$HOME/.cache/playbash-staging}"
 : "${PLAYBASH_STEP:=}"
@@ -80,7 +74,6 @@ else
   _playbash_c_action=
 fi
 
-# JSON-escape a string.
 _playbash_json_escape() {
   local s=$1
   s=${s//\\/\\\\}
@@ -103,7 +96,6 @@ _playbash_json_escape() {
   printf '%s' "$s"
 }
 
-# Pretty-print fallback when there is no sidecar to write to.
 _playbash_pretty() {
   local level=$1 msg=$2 kind=$3 target=$4
   local color label
@@ -122,35 +114,24 @@ _playbash_pretty() {
   printf '%s %s%s\n' "$prefix" "$msg" "$suffix" >&2
 }
 
-# Internal: emit one event. Args: level, msg, then optional --target X --data JSON --kind K.
-#
-# Contract: --target and --kind are plain strings (escaped as JSON strings on
-# emission). --data is a pre-formed JSON value — a number, a JSON object, a
-# JSON array, etc. — and is inserted verbatim into the sidecar line. Callers
-# passing --data are responsible for producing valid JSON; the helper does
-# NOT escape it. No built-in playbash_* function exposes --data today, so
-# this is a latent extension point for custom emitters.
+# One event: a level, a message, and --kind and --target. Anything else is ignored.
 _playbash_emit() {
   local level=$1 msg=$2
   shift 2
-  local target= data= kind=
+  local target= kind=
   while [ $# -gt 0 ]; do
     case $1 in
       --target) target=$2; shift 2 ;;
-      --data)   data=$2;   shift 2 ;;
       --kind)   kind=$2;   shift 2 ;;
       *)        shift ;;
     esac
   done
 
   if [ -n "${PLAYBASH_REPORT:-}" ] && [ -z "$_playbash_report_broken" ]; then
-    local ts
-    ts=$(date -Iseconds 2>/dev/null || date)
-    local line='{"ts":"'$(_playbash_json_escape "$ts")'","level":"'$level'","msg":"'$(_playbash_json_escape "$msg")'"'
+    local line='{"level":"'$level'","msg":"'$(_playbash_json_escape "$msg")'"'
     [ -n "$kind" ]          && line+=',"kind":"'$(_playbash_json_escape "$kind")'"'
     [ -n "$target" ]        && line+=',"target":"'$(_playbash_json_escape "$target")'"'
     [ -n "$PLAYBASH_STEP" ] && line+=',"step":"'$(_playbash_json_escape "$PLAYBASH_STEP")'"'
-    [ -n "$data" ]          && line+=',"data":'"$data"
     line+='}'
     if ! printf '%s\n' "$line" >> "$PLAYBASH_REPORT" 2>/dev/null; then
       _playbash_report_broken=1
@@ -162,8 +143,6 @@ _playbash_emit() {
     _playbash_pretty "$level" "$msg" "$kind" "$target"
   fi
 }
-
-# Public API.
 
 playbash_info()  { _playbash_emit info  "$@" || true; }
 playbash_warn()  { _playbash_emit warn  "$@" || true; }
@@ -185,24 +164,13 @@ playbash_step() {
   export PLAYBASH_STEP
 }
 
-# Section runner with failure isolation.
-#
-# `playbash_section NAME CMD [ARGS...]` prints NAME as a heading, then runs
-# CMD (a function or any executable) in a subshell so its `set -e` semantics
-# fail-fast inside without aborting the orchestrator. Failures append to
-# `_PLAYBASH_FAILED_SECTIONS`; pass `playbash_section_report` as the
-# script's last command to print the summary and propagate non-zero exit
-# when any section failed.
+# `playbash_section NAME CMD [ARGS...]` prints NAME as a heading and runs CMD, a
+# function or a program, in a subshell with `set -e`. A failure is an event, and
+# the playbook goes on; `playbash_section_report`, as its last command, then
+# fails it.
 #
 # A section that CMD runs, in this script or in one it starts, goes by its
 # full name, OUTER/NAME: $PLAYBASH_SECTION carries OUTER to it.
-#
-# The subshell inherits the parent's set-options, functions, and env
-# vars; modifications inside it (variables, traps) don't leak back.
-#
-# `||` in the call below is the safe pattern: the subshell's failure
-# status is consumed by the OR-list, so the orchestrator's `set -e`
-# doesn't trigger.
 _PLAYBASH_FAILED_SECTIONS=()
 
 playbash_section() {
@@ -212,12 +180,8 @@ playbash_section() {
   export PLAYBASH_SECTION=$name
   playbash_step "$name"
 
-  # Bash gotcha: a subshell invoked via `() || rc=$?` runs in a context
-  # where set -e is "being ignored", which silently disables fail-fast
-  # for every command inside — even if you re-set it. The workaround is
-  # to run the subshell as a STANDALONE statement (parent's -e off),
-  # explicitly enable -e inside the subshell, then capture $? and
-  # restore the parent's prior -e state.
+  # Bash ignores `set -e` in a subshell whose status is tested, as in
+  # `(...) || rc=$?`, so this one runs by itself with our own -e off.
   local rc=0
   local prev_e=
   case $- in *e*) prev_e=1 ;; esac
@@ -243,19 +207,11 @@ playbash_section() {
   return 0
 }
 
-# Host-local additions.
-#
 # `playbash_local [NAME]` sources ~/.config/playbash/local/NAME.sh when this
-# host has one, so a machine can add sections to a fleet playbook without
-# the repository naming it; the file stays on the host, like the inventory.
-# NAME defaults to the playbook's own name: its file name without the
-# `playbash-` prefix and a `.sh` extension (`playbash-daily` → daily.sh).
-# A directory playbook, whose entry is main.sh, passes NAME.
-#
-# Sourced, so the file's playbash_section calls join this run's summary and
-# failure count. A file that does not parse is skipped, and a non-zero exit
-# from the file itself counts as a failed section named `local`; either way
-# the rest of the playbook runs. Same set -e handling as playbash_section.
+# host has one, so that a machine can add sections to a fleet playbook which
+# never names it. NAME is the playbook's own by default (playbash-daily →
+# daily.sh); a folder's main.sh has to pass it. A file that does not parse is
+# skipped, and one that fails counts as a failed section named `local`.
 playbash_local() {
   local name=${1:-${0##*/}}
   name=${name#playbash-}
@@ -286,11 +242,9 @@ playbash_local() {
   return 0
 }
 
-# Print final section summary. Returns 0 if no failures, 1 otherwise.
-# Suitable as the last line of a playbook — the non-zero exit signals
-# upstream that at least one section failed, while letting all other
-# sections run to completion. The event names the section this script runs
-# in, whose own failure the runner then leaves out as already told.
+# The status of the sections so far, for a playbook's last command: 1 when one
+# failed. The event names the section this script runs in, whose own failure
+# the runner then leaves out as already told.
 playbash_section_report() {
   if (( ${#_PLAYBASH_FAILED_SECTIONS[@]} == 0 )); then
     return 0
@@ -301,9 +255,7 @@ playbash_section_report() {
   return 1
 }
 
-# Clear the failed-section accumulator. Use only if you want multiple
-# independent groups within one script; otherwise each script invocation
-# starts with an empty array via the declaration above.
+# Start counting again, for a script with several groups of sections.
 playbash_section_reset() {
   _PLAYBASH_FAILED_SECTIONS=()
 }

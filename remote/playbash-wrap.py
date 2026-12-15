@@ -1,39 +1,14 @@
 #!/usr/bin/env python3
-# playbash-wrap.py — PTY wrapper used by the playbash runner to launch a
-# playbook on a host with a real controlling terminal AND robust
-# cleanup of the bash subtree on parent disconnect.
+# playbash-wrap.py — runs a playbook on a terminal of its own, and ends it when
+# nobody reads its output any more.
 #
 # Usage: python3 -u playbash-wrap.py <playbook-path> [args...]
 #
-# The wrapper:
-#   1. pty.forks and execvps the playbook in the child (gets its own
-#      session/process group via setsid, so killpg reaches the entire
-#      subtree — bash, sudo, apt, anything it spawns).
-#   2. In the parent, relays the PTY, and ends the playbook when nobody
-#      reads fd 1 any more: sshd closed it (the local ssh client died, the
-#      runner killed it, the network dropped), or the runner of an @self
-#      run died. That must show while the playbook is silent. On Linux
-#      poll() reports it at once. On macOS it doesn't, and a zero-byte
-#      write raises EPIPE, so each wake tries one, at least every second.
-#      On Linux that write succeeds on a pipe nobody reads.
-#   3. Installs SIGTERM/SIGHUP/SIGINT/SIGPIPE handlers that killpg the
-#      bash group, as a belt-and-braces second cleanup path.
-#   4. Turns SIGUSR1 into a SIGINT for the playbook's process group: the
-#      runner's single Ctrl-C, which ends only the running section.
-#   5. Sets PAGER and GIT_PAGER to cat for the playbook, so nothing it
-#      runs waits in a pager.
-#   6. Gives the playbook C's locale in UTF-8.
-#
-# The runner stages it to ~/.cache/playbash-staging/playbash-wrap.py on
-# each host and invokes it via:
-#
-#   ssh host -- 'PLAYBASH_REPORT=... PLAYBASH_HOST=... \
-#                PLAYBASH_LIBS=~/.cache/playbash-staging COLUMNS=... LINES=... \
-#                exec python3 -u ~/.cache/playbash-staging/playbash-wrap.py \
-#                              ~/.local/bin/playbash-<name>'
-#
-# `exec` so python becomes the direct child of sshd's session shell with
-# no intermediate bash -c layer that could otherwise absorb a signal.
+# The runner stages it in ~/.cache/playbash-staging on each host and starts it
+# there over ssh; an @self run starts it here, through sh. It relays the
+# playbook's output to its stdout, and from its stdin only what answers a
+# password prompt. A signal ends the playbook with everything it started;
+# SIGUSR1, the runner's single Ctrl-C, interrupts only its running section.
 
 import fcntl, locale, os, pty, select, signal, struct, sys, termios, time
 
@@ -41,29 +16,16 @@ if len(sys.argv) < 2:
     sys.stderr.write("usage: playbash-wrap.py <playbook> [args...]\n")
     sys.exit(2)
 
-# A named playbook may legitimately exist on only some hosts, so "not here"
-# is a skip, not a failure. Pre-fork so the marker reaches real stdout and
-# can't be confused with a playbook that itself exits 127; bare names fall
-# through to execvp's PATH search below.
+# The runner pushes a playbook that a host lacks. Said before the fork, so it
+# can't be taken for a playbook's own exit status 127.
 target = sys.argv[1]
 if "/" in target and not os.access(target, os.X_OK):
     os.write(1, b"__playbash_wrap_noexec\n")
     sys.exit(127)
 
-# Announce our PID to the runner over stdout BEFORE pty.fork. This is the
-# load-bearing piece of the cleanup story under ssh ControlMaster: when
-# the operator hits Ctrl+C, the runner sends SIGTERM to its local ssh
-# mux client, but the master keeps the underlying TCP connection alive,
-# so sshd never observes a disconnect, never SIGHUPs us, and our
-# POLLHUP/EPIPE detectors never fire either. The runner uses this PID to
-# send a separate `ssh host kill -TERM <pid>` over a fresh channel,
-# which kills us directly. The runner strips this line from the
-# displayed and logged stream — see runHost in share/playbash/runner.js.
-#
-# Features follow the PID only when the runner asks for them in
-# PLAYBASH_WRAP_FEATURES: a runner that predates them matches the bare
-# line exactly. `int` is the SIGUSR1 handler below, installed before the
-# line goes out, since SIGUSR1's default action would end the wrapper.
+# Our PID goes first, for the runner to signal us over an ssh channel of its own:
+# under ControlMaster, sshd doesn't notice that its client has died. SIGUSR1 has
+# its handler by then, since by default it would end us.
 pid = 0
 def _interrupt(*_):
     if pid:
@@ -74,9 +36,8 @@ def _interrupt(*_):
 
 signal.signal(signal.SIGUSR1, _interrupt)
 
-features = [f for f in os.environ.pop("PLAYBASH_WRAP_FEATURES", "").split() if f == "int"]
 try:
-    os.write(1, " ".join(["__playbash_wrap_pid", str(os.getpid())] + features).encode() + b"\n")
+    os.write(1, b"__playbash_wrap_pid %d\n" % os.getpid())
 except OSError:
     pass
 
@@ -95,15 +56,12 @@ pid, fd = pty.fork()
 if pid == 0:
     size = [int(os.environ.get(name, 0)) for name in ("LINES", "COLUMNS")]
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("4H", *size, 0, 0))
-    # On the pty a pager starts and waits for a key no one sends.
-    # GIT_PAGER beats git's core.pager; PAGER covers the rest.
+    # A pager would wait for a key no one sends; GIT_PAGER beats core.pager.
     os.environ["PAGER"] = "cat"
     os.environ["GIT_PAGER"] = "cat"
     try:
         os.execvp(sys.argv[1], sys.argv[1:])
     except OSError as e:
-        # _exit, not exit: a forked child must not run atexit handlers or
-        # flush stdio buffers it inherited from the parent.
         os.write(2, f"playbash-wrap: cannot exec {sys.argv[1]}: {e.strerror}\n".encode())
     os._exit(127)
 
@@ -119,19 +77,19 @@ def _kill(*_):
 for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGPIPE):
     signal.signal(s, _kill)
 
+# Nobody reads fd 1 once the ssh client, or an @self run's runner, has died, and
+# that has to show while the playbook is silent. Linux's poll() reports it. On
+# macOS it doesn't, and a zero-byte write fails, so each wake tries one; on Linux
+# such a write succeeds on a pipe nobody reads.
 p = select.poll()
 p.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
 if sys.platform == "linux":
     p.register(1, 0)  # POLLHUP and POLLERR come unasked
 
-# Relay stdin, where the runner types the --sudo password, to the PTY
-# master. When stdin is /dev/null (the common non-sudo case), the first
-# read returns EOF and we unregister immediately.
-#
-# Only while echo is off, as it is at a password prompt: output can look
-# like a prompt, and with echo on the password would show in it and in the
-# log. A program may turn echo off just after it prints its prompt, so an
-# answer waits for that, up to ANSWER_WAIT seconds, and is then dropped.
+# The --sudo password comes on stdin, and goes on only while echo is off, as it
+# is at a password prompt: output can look like a prompt, and with echo on the
+# password would show there and in the log. A program may turn echo off just
+# after it prompts, so an answer waits up to ANSWER_WAIT seconds.
 ANSWER_WAIT = 1
 answer = b""
 answer_until = 0
@@ -159,7 +117,7 @@ try:
             break
         try:
             os.write(1, b"")
-        except (BrokenPipeError, OSError):
+        except OSError:
             _kill()
             break
         for efd, ev in events:
@@ -192,7 +150,7 @@ try:
                         break
                     try:
                         os.write(1, d)
-                    except (BrokenPipeError, OSError):
+                    except OSError:
                         _kill()
                         break
                 elif ev & (select.POLLHUP | select.POLLERR):
@@ -212,25 +170,16 @@ finally:
     except Exception:
         pass
 
-# Close the PTY master BEFORE waitpid. On macOS, when the pty.fork() child
-# is a session leader and its subtree includes a program that grabbed the
-# controlling terminal in raw mode (e.g. `sudo` reading a password), the
-# kernel cannot finish revoking the controlling terminal — and therefore
-# cannot finish the child's exit — while another process still holds the
-# PTY master fd open. The child stalls in `?Es` state and waitpid below
-# blocks forever, holding sshd's stdin/stdout pipes half-closed and
-# leaking the entire ssh channel. Closing the master here lets the
-# revoke complete so the child can transition to a zombie and waitpid
-# can reap it. Linux is unaffected either way (master can stay open).
-# See the playbash-debugging note for the minimal repro.
+# Before waitpid: on macOS the kernel can't finish the exit of a session leader
+# whose tree read a password from the terminal while the PTY's master is open,
+# and waitpid would wait for ever.
 try:
     os.close(fd)
 except OSError:
     pass
 
 _, st = os.waitpid(pid, 0)
-# Portable exit-code extraction — works back to Python 3.3 (no
-# os.waitstatus_to_exitcode which requires 3.9+).
+# os.waitstatus_to_exitcode needs Python 3.9.
 if os.WIFEXITED(st):
     raise SystemExit(os.WEXITSTATUS(st))
 elif os.WIFSIGNALED(st):

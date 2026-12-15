@@ -1,26 +1,9 @@
-// src/runner.js — playbook execution machinery.
+// src/runner.js — running a playbook or a command on hosts: the children and
+// Ctrl-C, the preflight check, a host's command line, and the runs on one
+// host and on several with their live views.
 //
-// Everything that actually spawns a child process and surfaces its output
-// to the user lives here:
-//
-//   - ACTIVE_CHILDREN registry + SIGINT/SIGTERM/SIGHUP handlers (top-level
-//     side effect of importing this module — installs once per process).
-//     A lone Ctrl-C at a live display interrupts one host's current
-//     section; a second within 2 s, and SIGTERM/SIGHUP, cancel everything.
-//   - probeConnectivity: parallel preflight ssh ping for offline detection.
-//   - buildPlaybookCommand / buildExecCommand: the host's command line.
-//   - The stuck-on-input detector (regex over recent output, a limit on silence).
-//   - runHost: spawn one playbook child, tee its output to a log, fetch
-//     and parse the sidecar after exit.
-//   - runHostSingle: single-host wrapper around runHost with a Rectangle.
-//   - runRemote: single-host remote run (the host's playbook, else pushed).
-//   - runLocally: the same for @self, through a local sh in place of ssh.
-//   - runFanout: multi-host parallel runs through the StatusBoard.
-//   - validateCustomPlaybookPath: slash-convention path validator.
-//   - expandTemplate: tiny per-host template substitution.
-//
-// The dispatcher in bin/playbash imports {runRemote, runLocally,
-// runFanout, probeConnectivity, validateCustomPlaybookPath, expandTemplate}.
+// A job is {playbook, command, customPath, push, sudoPassword}: a playbook by
+// name or by path, or a command. A target is {name, address, isSelf}.
 
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
@@ -35,6 +18,7 @@ import {
   unlinkSync
 } from 'node:fs';
 import {join, resolve} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
 
 import {
   COLOR,
@@ -50,7 +34,6 @@ import {
   truncateStatus
 } from './output.js';
 import {HostSlot, Rectangle, StatusBoard} from './render.js';
-import {isSelfAddress} from './inventory.js';
 import {
   aggregateEvents,
   formatPlainFanoutReport,
@@ -76,40 +59,21 @@ import {die} from './errors.js';
 import {shellQuote, shellQuotePath} from './shell-escape.js';
 import {run} from './subprocess.js';
 
-// --- global child registry + cleanup on signals ---
+// --- children and signals ---
+
+// Each child leads a process group of its own, out of reach of the terminal's
+// Ctrl-C, so a signal to the runner has to be passed on.
 //
-// Every spawn that owns a process group (detached:true) registers itself
-// here so a top-level SIGINT/SIGTERM/SIGHUP can kill the entire group
-// before the runner exits. Without this, Ctrl+C delivers SIGINT only to
-// node — detached children are in a different process group and survive
-// as orphans (bash playbook → upd → sudo blocked on a password prompt).
-//
-// For ssh-backed runs there is a second cleanup channel needed because
-// of how ssh ControlMaster multiplexing works: killing the local ssh
-// mux client only sends a channel-close to the master, which keeps the
-// underlying TCP connection alive and never tells sshd that anything
-// went wrong. The remote sshd-session keeps running, never SIGHUPs the
-// wrapper, and the wrapper's POLLHUP/EPIPE detectors never fire either.
-// Result: the entire bash → playbook → chezmoi → install-packages →
-// doas subtree on the target survives as an orphan, holding state
-// locks etc. (Observed against the full Linux fleet 2026-04-11.)
-//
-// The fix: the wrapper writes its remote PID to stdout as the first
-// line (`__playbash_wrap_pid <pid>\n`) before pty.fork. The runner
-// parses this preamble out of the per-host stream and stores it in
-// WRAPPERS keyed by the local ssh child PID. On signal cleanup,
-// the runner sends `ssh host kill -TERM <remote-pid>` over a *fresh*
-// channel — the master happily accepts new channels even when an old
-// one is stuck — which delivers SIGTERM directly to the orphaned
-// wrapper. The wrapper's signal handler then killpgs its bash subtree
-// the way it was always supposed to. An @self run goes the same way,
-// through a local sh.
+// Over ssh that is not enough. Killing the client of a ControlMaster
+// connection closes one channel, which neither sshd nor the wrapper notices,
+// and the playbook runs on (seen on a fleet, 2026-04-11). So the wrapper says
+// its PID first, and is killed through a channel of its own.
 const ACTIVE_CHILDREN = new Set();
-const WRAPPERS = new Map(); // local child's pid → {address, pid, features}
-const HOST_INTERRUPTERS = new Map(); // host name → () => interrupt outcome
+const WRAPPERS = new Map(); // child's pid → {address, pid}
+const HOST_INTERRUPTERS = new Map(); // host name → what interruptHost calls
 
 export function registerChild(child) {
-  if (!child || !child.pid) return;
+  if (!child.pid) return;
   ACTIVE_CHILDREN.add(child);
   child.once('close', () => {
     ACTIVE_CHILDREN.delete(child);
@@ -125,91 +89,48 @@ function signalGroup(child, sig) {
   try {
     process.kill(-child.pid, sig);
   } catch {
-    try {
-      child.kill(sig);
-    } catch {}
+    child.kill(sig);
   }
 }
 
-function killAllChildren(sig) {
-  for (const child of ACTIVE_CHILDREN) signalGroup(child, sig);
+// Run `script` on a host through a channel of its own. Resolves to whether it
+// succeeded, within 4 seconds.
+async function signalHost(address, script) {
+  const [command, ...args] = onHost(address, script, '-o', 'ConnectTimeout=3');
+  return (await run(command, args, {timeoutMs: 4000, detached: true})).code === 0;
 }
 
-// Run `script` on a host over a fresh ssh channel. Resolves true when it
-// exits 0, false on a failure or after a 4-second timeout. Never throws.
-// Detached, so a later Ctrl-C at the terminal cannot cut it short.
-function signalHost(address, script) {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = ok => {
-      if (!done) {
-        done = true;
-        resolve(ok);
-      }
-    };
-    let proc;
-    try {
-      const [command, ...args] = onHost(address, script, '-o', 'ConnectTimeout=3');
-      proc = spawn(command, args, {stdio: 'ignore', detached: true});
-    } catch {
-      finish(false);
-      return;
-    }
-    proc.on('error', () => finish(false));
-    proc.on('close', code => finish(code === 0));
-    setTimeout(() => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {}
-      finish(false);
-    }, 4000).unref();
-  });
-}
-
-// SIGTERM, give the wrapper half a second to killpg its subtree and exit,
-// then SIGKILL whatever's left.
-function killWrapper({address, pid}) {
-  return signalHost(
+// The wrapper needs a moment after SIGTERM to end its playbook.
+const killWrapper = ({address, pid}) =>
+  signalHost(
     address,
     `kill -TERM ${pid} 2>/dev/null; sleep 0.5; kill -KILL ${pid} 2>/dev/null; true`
   );
-}
 
-// --- Ctrl-C: interrupt one host, or cancel everything ---
+// --- Ctrl-C ---
 //
-// runHostSingle and runFanout register their live display: `finish` clears
-// it, and `interrupt`, set when the display is on a terminal, picks the
-// host on screen and interrupts its current section. `interrupt` returns
-// false when it has nothing to act on, and the press then cancels
-// everything, as does every SIGINT without one (no terminal, put/get), a
-// second SIGINT within INTERRUPT_REPEAT_MS, SIGTERM, and SIGHUP.
+// The first Ctrl-C at a live view interrupts the running section of the host
+// on screen. With nothing to interrupt, a second one within
+// INTERRUPT_REPEAT_MS, SIGTERM, and SIGHUP cancel everything.
 const INTERRUPT_REPEAT_MS = 2000;
 const INTERRUPT_LOOKBACK_MS = 1000;
 const INTERRUPT_NOTICE_MS = 3000;
 const INTERRUPT_HINT = `again within ${INTERRUPT_REPEAT_MS / 1000} s cancels the run`;
-let liveDisplay = null;
+let liveDisplay = null; // {finish, interrupt}; interrupt says whether it acted
 let lastInterruptAt = -Infinity;
 
 function setLiveDisplay(display) {
   liveDisplay = display;
 }
 
-// Interrupt one running host. Returns null when the host is not running,
-// else {kind, delivered}: `section` (a SIGINT for its playbook is on the
-// way; `delivered` resolves to whether it landed), `host` (its wrapper
-// predates the SIGUSR1 handler, so the host was stopped as a whole), or
-// `starting` (its wrapper PID has not arrived yet; nothing was sent).
-function interruptHost(hostName) {
-  const interrupter = HOST_INTERRUPTERS.get(hostName);
-  return interrupter ? interrupter() : null;
-}
+// null when the host is not running, else {delivered}: a promise of whether
+// the interrupt reached it, or nothing while its wrapper's PID is unknown.
+const interruptHost = hostName => HOST_INTERRUPTERS.get(hostName)?.() ?? null;
 
 function describeInterrupt(hostName, outcome) {
   if (!outcome) return `Ctrl-C: ${hostName} had finished; nothing sent · ${INTERRUPT_HINT}`;
-  if (outcome.kind === 'section')
+  if (outcome.delivered)
     return `Ctrl-C: sent an interrupt to ${hostName}'s current section · ${INTERRUPT_HINT}`;
-  if (outcome.kind === 'host')
-    return `Ctrl-C: stopped ${hostName}; its wrapper predates section interrupts · ${INTERRUPT_HINT}`;
   return `Ctrl-C: ${hostName} is still starting; nothing sent · ${INTERRUPT_HINT}`;
 }
 
@@ -226,164 +147,91 @@ process.on('SIGINT', () => {
 });
 for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => cancelAll(sig));
 
-function cancelAll(sig) {
+async function cancelAll(sig) {
   if (cleaningUp) return;
   cleaningUp = true;
-  // A message written into a live display shifts the rows it redraws.
+  // A message written into a live view shifts the rows it redraws.
   liveDisplay?.finish();
-  const localCount = ACTIVE_CHILDREN.size;
   const wrappers = [...WRAPPERS.values()].filter(({pid}) => pid);
-  const remoteCount = wrappers.filter(({address}) => address).length;
-  if (localCount > 0 || remoteCount > 0) {
-    const parts = [];
-    if (localCount > 0) parts.push(`${localCount} local`);
-    if (remoteCount > 0) parts.push(`${remoteCount} remote`);
+  if (ACTIVE_CHILDREN.size > 0) {
+    const remote = wrappers.filter(({address}) => address).length;
     process.stderr.write(
-      `\nplaybash: ${sig} received, terminating ${parts.join(' + ')} child(ren)\n`
+      `\nplaybash: ${sig} received, terminating ${ACTIVE_CHILDREN.size} local` +
+        `${remote > 0 ? ` + ${remote} remote` : ''} child(ren)\n`
     );
   }
-  // Local SIGTERM is synchronous and immediate.
-  killAllChildren('SIGTERM');
-  // Remote kills run in parallel over fresh ssh channels. We give them
-  // up to 2 seconds to land before exiting; the per-host kill itself
-  // has a 4-second ceiling but we don't want to sit on Ctrl+C waiting
-  // for slow networks.
-  cleanupAndExit(wrappers);
-}
-
-async function cleanupAndExit(wrappers) {
-  if (wrappers.length > 0) {
-    const kills = wrappers.map(killWrapper);
-    await Promise.race([Promise.all(kills), new Promise(r => setTimeout(r, 2000))]);
-  } else {
-    // Match the old 500ms grace for local-only cleanups.
-    await new Promise(r => setTimeout(r, 500));
-  }
+  for (const child of ACTIVE_CHILDREN) signalGroup(child, 'SIGTERM');
+  // A slow network does not hold the exit past its 2 seconds.
+  if (wrappers.length > 0)
+    await Promise.race([Promise.all(wrappers.map(killWrapper)), sleep(2000)]);
+  else await sleep(500);
   process.exit(130);
 }
 
 // --- preflight connectivity check ---
 
-// Classify ssh stderr into a short human-readable reason.
-// Mirrors the categorisation in doctor.js but returns a single word/phrase
-// suitable for the status board and the preflight notice line.
-function classifySshFailure(stderr, timedOut) {
-  if (timedOut) return 'timeout';
-  const s = stderr.toLowerCase();
-  if (s.includes('host key verification failed')) return 'host key';
-  if (s.includes('permission denied')) return 'auth denied';
-  if (s.includes('connection timed out')) return 'timeout';
-  if (s.includes('connection refused')) return 'refused';
-  if (s.includes('no route to host')) return 'no route';
-  if (s.includes('could not resolve hostname') || s.includes('name or service not known'))
-    return 'unknown host';
-  if (s.includes('kex_exchange_identification')) return 'connection drop';
-  return 'offline';
-}
+const SSH_FAILURES = [
+  [/host key verification failed/i, 'host key'],
+  [/permission denied/i, 'auth denied'],
+  [/connection timed out/i, 'timeout'],
+  [/connection refused/i, 'refused'],
+  [/no route to host/i, 'no route'],
+  [/could not resolve hostname|name or service not known/i, 'unknown host'],
+  [/kex_exchange_identification/i, 'connection drop']
+];
 
-// Pre-flight connectivity check. Parallel `ssh -o ConnectTimeout=2 true`
-// for every target. Returns {online, offline} arrays of {name, address}
-// and a `reasons` Map<name, string> for offline hosts.
+// The targets that ssh can't reach, as a Map of name → reason.
 export async function probeConnectivity(targets) {
   const results = await Promise.all(
-    targets.map(async ({name, address}) => {
-      const r = await run('ssh', [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=2',
-        address,
-        '--',
-        'true'
-      ]);
-      return {
-        name,
-        address,
-        online: r.code === 0,
-        reason: r.code === 0 ? null : classifySshFailure(r.stderr, r.timedOut)
-      };
-    })
+    targets.map(({address}) =>
+      run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=2', address, '--', 'true'])
+    )
   );
-  const reasons = new Map();
-  for (const r of results) if (!r.online) reasons.set(r.name, r.reason);
-  return {
-    online: results.filter(r => r.online).map(({name, address}) => ({name, address})),
-    offline: results.filter(r => !r.online).map(({name, address}) => ({name, address})),
-    reasons
-  };
+  const offline = new Map();
+  results.forEach(({code, stderr}, i) => {
+    if (code === 0) return;
+    const known = SSH_FAILURES.find(([text]) => text.test(stderr));
+    offline.set(targets[i].name, known ? known[1] : 'offline');
+  });
+  return offline;
 }
 
-// --- Remote PTY wrapper ---
+// --- a host's command line ---
+
+// `wrapperPath`, `playbook`, and `libs` come quoted, since a leading `~/` is
+// the host's to expand. `exec` leaves no shell between sshd and the wrapper to
+// absorb a signal.
 //
-// The actual wrapper is a Python script, remote/playbash-wrap.py, staged
-// to each host's ~/.cache/playbash-staging. See that file for the
-// rationale (PTY allocation, POLLHUP-on-stdout disconnect detection,
-// signal-driven killpg cleanup of the bash subtree).
-//
-// All this function does is build the remote shell command line.
-//
-// `reportPath` (randomBytes hex) and `cols`/`rows` (integers) go in raw, and
-// so do `playbook`, `libs`, and `wrapperPath`, which whoever prepares the job
-// quotes: a path can hold a space, and a leading `~/` is the host's to
-// expand. `exec` so python becomes the direct child of sshd's session
-// shell — no intermediate bash -c layer to absorb signals.
-//
-// `guarded` runs the host's own playbook behind a guard that answers with
-// the wrapper's own "not here" line when it or the wrapper is missing, so
-// the runner pushes this machine's copy instead (see runInstalledFirst).
-function buildPlaybookCommand({
-  reportPath,
-  hostName,
-  cols,
-  rows,
-  playbook,
-  wrapperPath,
-  libs,
-  guarded
-}) {
-  return (
-    (guarded
-      ? `[ -f ${wrapperPath} ] && [ -x ${playbook} ] || ` +
-        `{ echo __playbash_wrap_noexec; exit 127; }; `
-      : '') +
-    `PLAYBASH_REPORT=${reportPath} ` +
-    `PLAYBASH_HOST=${shellQuote(hostName)} ` +
-    `PLAYBASH_LIBS=${libs} ` +
-    `PLAYBASH_WRAP_FEATURES=int ` +
-    `COLUMNS=${cols} LINES=${rows} ` +
-    `exec python3 -u ${wrapperPath} ${playbook}`
-  );
+// `guarded`: a host without the wrapper or the playbook answers as the wrapper
+// does for a playbook that isn't there, and gets this machine's copy (runAttempts).
+function commandLine({command, hostName, reportPath, size, words}) {
+  const {wrapperPath, playbook, libs, guarded} = words;
+  const needs = command ? `[ -f ${wrapperPath} ]` : `[ -f ${wrapperPath} ] && [ -x ${playbook} ]`;
+  return [
+    ...(guarded ? [`${needs} || { echo __playbash_wrap_noexec; exit 127; };`] : []),
+    ...(command
+      ? []
+      : [
+          `PLAYBASH_REPORT=${reportPath}`,
+          `PLAYBASH_HOST=${shellQuote(hostName)}`,
+          `PLAYBASH_LIBS=${libs}`
+        ]),
+    `COLUMNS=${size.cols} LINES=${size.rows} exec python3 -u ${wrapperPath}`,
+    command ? `bash -c ${shellQuote(command)}` : playbook
+  ].join(' ');
 }
 
-// Build the command line for `playbash exec` — runs an arbitrary command
-// through the PTY wrapper, no playbook or sidecar.
-function buildExecCommand({cols, rows, command, wrapperPath, guarded}) {
-  const escaped = command.replace(/'/g, "'\\''");
-  return (
-    (guarded ? `[ -f ${wrapperPath} ] || { echo __playbash_wrap_noexec; exit 127; }; ` : '') +
-    `PLAYBASH_WRAP_FEATURES=int ` +
-    `COLUMNS=${cols} LINES=${rows} ` +
-    `exec python3 -u ${wrapperPath} bash -c '${escaped}'`
-  );
-}
+// The wrapper's first line: its PID, or that the playbook isn't there.
+const FIRST_LINE_RE = /^__playbash_wrap_(?:pid (\d+)|noexec)\r?\n$/;
 
-// --- Interactive input detection ---
+// --- waiting for input ---
 //
-// A playbook can wait for input it can't get, most commonly a sudo password.
-// A known prompt in its recent output stops the host with a status word of its
-// own, and so does silence past PLAYBASH_STDIN_WATCH_TIMEOUT, when that is set.
-// Playbook steps are idempotent by contract, so a stopped run needs no cleanup.
+// A playbook can wait for input it can't get, most often a password. A known
+// prompt stops the host, and so does silence past PLAYBASH_STDIN_WATCH_TIMEOUT,
+// when that is set. Playbook steps are idempotent by contract, so a stopped run
+// needs no cleanup.
 
-// Patterns indicating the playbook is hung waiting for input it can't get.
-//   - `[sudo] password for X:` — generic Linux sudo
-//   - `[sudo: authenticate] Password:` — sudo on some hosts
-//   - `doas (user@host) password:` — opendoas
-//   - `Password:` alone — su, ssh, mosh
-//   - `Sorry, try again` — sudo's first-failure retry message
-//   - `sudo: a terminal is required` — macOS sudo's "no tty" error
-//     (different from a prompt, but means the same thing for us:
-//     this host needs interactive sudo and we can't help here)
-// All but the last two wait for an answer, which --sudo gives.
+// Prompts of sudo, opendoas, and of su, ssh, and the like. --sudo answers them.
 const PASSWORD_PROMPT_RE =
   /\[sudo[^\]]*\]\s*[Pp]assword|^doas\s*\([^)]*\)\s*password|^Password:\s*$/gm;
 const STDIN_PROMPT_RE = new RegExp(
@@ -393,55 +241,57 @@ const STDIN_PROMPT_RE = new RegExp(
 // How sudo, sudo-rs, and doas refuse a password.
 const REFUSED_RE =
   /^(?:Sorry, try again|(?:sudo|doas)\S*: .*(?:authentication failed|incorrect \w+ attempt))/im;
-const STDIN_RECENT_BUF_MAX = 4096; // bytes of sliding window for regex
-const STDIN_KILL_GRACE_MS = 5000; // SIGTERM → SIGKILL grace period
-const TAIL_MAX_LINES = 3; // last N non-blank lines kept for failure context
+const RECENT_MAX = 4096; // characters of output searched for a prompt
+const KILL_GRACE_MS = 5000;
+const TAIL_MAX_LINES = 3; // last non-blank lines kept for a failure
 const SECTION_MAX_LINES = 2; // the same for each failed section
 const FAILED_SECTIONS_MAX = 100; // past these, a failed section shows no lines
 
-// Seconds of silence that stop a host; none unless set, since a backup or a
-// build can be silent for any time. The live views show the silence.
+// Why the runner stopped a host: its status word, and the event that says so.
+const NEEDS_SUDO = {
+  word: 'needs sudo',
+  kind: 'needs-sudo',
+  msg: 'playbook prompted for password'
+};
+const WRONG_PASSWORD = {
+  word: 'wrong password',
+  kind: 'wrong-password',
+  msg: 'sudo password rejected'
+};
+const silentFor = ms => ({
+  word: 'stuck (idle)',
+  kind: 'stuck-idle',
+  msg: `no output for ${Math.round(ms / 1000)}s`
+});
+
+// No limit unless set, since a backup or a build can be silent for any time.
 function silenceLimitMs() {
   const raw = process.env.PLAYBASH_STDIN_WATCH_TIMEOUT || '0';
   if (!/^\d+$/.test(raw)) die('PLAYBASH_STDIN_WATCH_TIMEOUT must be a whole number of seconds');
   return raw * 1000;
 }
 
-// --- runHost: spawn + capture + sidecar fetch ---
+// --- one attempt on one host ---
 
-// Spawn the playbook child for one host, tee its raw output to the log
-// file, hand sanitized chunks to the caller via `onChunk`, fetch and parse
-// the sidecar after exit, and return everything the caller needs to render
-// a summary. Does NOT touch the terminal directly (no Rectangle, no
-// status line, no exit). Both the single-host wrapper and the fan-out
-// runner go through here.
-//
-// Throws on spawn failure; sidecar fetch errors are non-fatal (logged to
-// stderr) and result in an empty event list.
-async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, sudoPassword}) {
-  const cols = display.columns || 80;
-  const rows = display.rows || 24;
-
-  const logDir = join(LOG_DIR, hostName, playbook);
+// Runs an attempt, logs its output, passes it cleaned to `onChunk`, and reads
+// its events when it ends. Prints nothing of its own. Throws when the child
+// can't start.
+async function runHost({label, hostName, makeChild, getSidecarText, onChunk, sudoPassword}) {
+  const size = {cols: display.columns || 80, rows: display.rows || 24};
+  const logDir = join(LOG_DIR, hostName, label);
   mkdirSync(logDir, {recursive: true});
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  let logPath = join(logDir, `${stamp}.log`);
+  let logPath = join(logDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
   const log = createWriteStream(logPath);
-
   const start = Date.now();
 
-  // Stuck-on-input detector state. `stuckReason` is null until a signal
-  // fires; after that it's 'sudo', 'wrong password', 'idle', or
-  // 'interrupted' (Ctrl-C stopped a host whose wrapper predates SIGUSR1).
-  let stuckReason = null;
-  let recentBuf = '';
+  const silenceMs = silenceLimitMs();
+  let stopped = null; // why the runner stopped the host
+  let recent = '';
   let lastChunkAt = Date.now();
   let paused = false; // while our own reader is behind
   let idleTimer = null;
   let killTimer = null;
-  const idleTimeoutMs = silenceLimitMs();
 
-  // The last non-blank lines of both streams, shown when the run fails.
   const tail = [];
   let sectionTail = [];
   const keep = (lines, line, max) => {
@@ -467,143 +317,78 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
     sectionTail = [];
   };
 
-  let noExec = false;
+  let notThere = false;
   let result;
   try {
     result = await new Promise((resolve, reject) => {
-      let child;
-      try {
-        child = makeChild({cols, rows});
-      } catch (err) {
-        reject(err);
-        return;
-      }
+      const child = makeChild(size);
       registerChild(child);
 
-      const killChild = reason => {
-        if (stuckReason) return;
-        stuckReason = reason;
-        // Send to the entire process group, not just the immediate child.
-        // The child may be a shell that's blocked in `wait()` on a
-        // foreground subprocess (e.g. `sleep`); SIGTERM to the shell
-        // alone can leave the subprocess running and keep the stdout
-        // pipe open, which delays our `close` event indefinitely.
-        // Killing the group hits the shell AND its descendants.
-        // The spawn must use `detached: true` for this to work — see the
-        // makeChild call sites.
+      const stop = reason => {
+        if (stopped) return;
+        stopped = reason;
         signalGroup(child, 'SIGTERM');
-        // Remote cleanup on every stuck cancel (decision 2026-07-11): a hung
-        // host otherwise needs a manual `pkill -f playbash` on the target.
-        // Playbook steps are idempotent by contract — after the kill, re-running
-        // the playbook interactively on that host must need no cleanup.
         const wrapper = WRAPPERS.get(child.pid);
         if (wrapper?.pid) void killWrapper(wrapper);
-        // Under ssh ControlMaster, SIGTERM kills the mux client but the
-        // master may keep the channel's pipes open. Destroying the stdio
-        // streams unblocks the 'close' event so runHost can resolve.
-        try {
-          child.stdout.destroy();
-        } catch {}
-        try {
-          child.stderr.destroy();
-        } catch {}
-        if (child.stdin)
-          try {
-            child.stdin.destroy();
-          } catch {}
-        killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), STDIN_KILL_GRACE_MS);
+        // An ssh master can keep a dead client's pipes open, and with them the
+        // 'close' event.
+        for (const stream of child.stdio) stream?.destroy();
+        killTimer = setTimeout(() => signalGroup(child, 'SIGKILL'), KILL_GRACE_MS);
       };
 
-      // See interruptHost. The wrapper turns SIGUSR1 into a SIGINT for its
-      // playbook, unless it predates that, where SIGUSR1 would end it
-      // without cleanup.
       HOST_INTERRUPTERS.set(hostName, () => {
-        const wrapper = WRAPPERS.get(child.pid);
-        if (!wrapper?.pid) return {kind: 'starting'};
-        if (wrapper.features.has('int')) {
-          return {
-            kind: 'section',
-            delivered: signalHost(wrapper.address, `kill -USR1 ${wrapper.pid}`)
-          };
-        }
-        killChild('interrupted');
-        return {kind: 'host'};
+        const {address, pid} = WRAPPERS.get(child.pid) ?? {};
+        return pid ? {delivered: signalHost(address, `kill -USR1 ${pid}`)} : {};
       });
 
-      if (idleTimeoutMs > 0) {
-        const pollMs = Math.max(1000, Math.min(5000, Math.floor(idleTimeoutMs / 2)));
+      if (silenceMs > 0) {
+        const pollMs = Math.max(1000, Math.min(5000, Math.floor(silenceMs / 2)));
         idleTimer = setInterval(() => {
-          if (stuckReason || paused) return;
-          if (Date.now() - lastChunkAt > idleTimeoutMs) killChild('idle');
+          if (!paused && Date.now() - lastChunkAt > silenceMs) stop(silentFor(silenceMs));
         }, pollMs);
       }
 
       // The playbook may end before its answer arrives.
       child.stdin?.on('error', () => {});
       let answered = false;
-      const checkForStuck = text => {
-        recentBuf = (recentBuf + text).slice(-STDIN_RECENT_BUF_MAX);
-        if (stuckReason) return;
-
+      const watchForPrompt = text => {
+        recent = (recent + text).slice(-RECENT_MAX);
+        if (stopped) return;
         if (!sudoPassword) {
-          if (STDIN_PROMPT_RE.test(recentBuf)) killChild('sudo');
+          if (STDIN_PROMPT_RE.test(recent)) stop(NEEDS_SUDO);
           return;
         }
         // Before the prompts: a refusal comes with the next one.
-        if (answered && REFUSED_RE.test(recentBuf)) {
-          killChild('wrong password');
+        if (answered && REFUSED_RE.test(recent)) {
+          stop(WRONG_PASSWORD);
           return;
         }
-        const prompt = [...recentBuf.matchAll(PASSWORD_PROMPT_RE)].at(-1);
+        const prompt = [...recent.matchAll(PASSWORD_PROMPT_RE)].at(-1);
         if (!prompt) return;
-        recentBuf = recentBuf.slice(prompt.index + prompt[0].length);
+        recent = recent.slice(prompt.index + prompt[0].length);
         answered = true;
         // The wrapper passes it on only to a program that hides it.
         child.stdin.write(`${sudoPassword}\n`);
       };
 
-      // Strip the wrapper's `__playbash_wrap_pid <N>` preamble from the
-      // very head of the stdout stream. The preamble exists so the
-      // runner can kill the wrapper directly via a fresh ssh channel on
-      // Ctrl+C — see the WRAPPERS block at the top of this file.
-      // Buffer the head until we see a newline OR 256 bytes (whichever
-      // comes first); if we matched, store the PID and forward only the
-      // post-newline bytes; otherwise forward as-is for backward compat
-      // with hosts running the pre-fix wrapper.
-      let preambleParsed = false;
-      let preambleBuf = Buffer.alloc(0);
-      const PREAMBLE_RE = /^__playbash_wrap_pid (\d+)((?: [a-z]+)*)\r?\n/;
-      const NOEXEC_RE = /^__playbash_wrap_noexec\r?\n/;
-      const stripPreamble = chunk => {
-        if (preambleParsed) return chunk;
-        preambleBuf = Buffer.concat([preambleBuf, chunk]);
-        const nl = preambleBuf.indexOf(0x0a);
-        if (nl < 0 && preambleBuf.length < 256) return null; // wait for more
-        const head = preambleBuf
-          .subarray(0, nl >= 0 ? nl + 1 : preambleBuf.length)
-          .toString('utf8');
-        const m = head.match(PREAMBLE_RE);
-        let rest;
-        if (m && nl >= 0) {
-          const wrapper = WRAPPERS.get(child.pid);
-          if (wrapper) {
-            wrapper.pid = parseInt(m[1], 10);
-            wrapper.features = new Set(m[2].split(' ').filter(Boolean));
-          }
-          rest = preambleBuf.subarray(nl + 1);
-        } else if (nl >= 0 && NOEXEC_RE.test(head)) {
-          noExec = true;
-          rest = preambleBuf.subarray(nl + 1);
-        } else {
-          rest = preambleBuf;
-        }
-        preambleParsed = true;
-        preambleBuf = null;
+      // Takes the wrapper's first line out of the output. A host's shell can
+      // print something before it, and then it is output like the rest.
+      let head = Buffer.alloc(0);
+      const afterFirstLine = chunk => {
+        if (!head) return chunk;
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf(0x0a) + 1;
+        if (end === 0) return null;
+        const first = head.toString('latin1', 0, end).match(FIRST_LINE_RE);
+        const rest = first ? head.subarray(end) : head;
+        head = null;
+        if (first?.[1]) WRAPPERS.get(child.pid).pid = Number(first[1]);
+        else if (first) notThere = true;
         return rest;
       };
 
-      // What both streams owe: the log has the bytes, the tail and the
-      // detector the bare text. Returns the text for the display.
+      // The log gets the bytes, the tail and the prompt watch the bare text.
+      // Returns the text to show.
       const take = (chunk, cleaner, lines) => {
         log.write(chunk);
         lastChunkAt = Date.now();
@@ -613,14 +398,14 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
           text += part;
           lines.feed(stripAnsi(part));
         });
-        checkForStuck(stripAnsi(text));
+        watchForPrompt(stripAnsi(text));
         return text;
       };
       const outCleaner = new Cleaner();
       child.stdout.on('data', chunk => {
-        const trimmed = stripPreamble(chunk);
-        if (trimmed === null || trimmed.length === 0) return;
-        const room = onChunk?.(take(trimmed, outCleaner, tails[0]));
+        const output = afterFirstLine(chunk);
+        if (!output?.length) return;
+        const room = onChunk(take(output, outCleaner, tails[0]));
         if (!room) return;
         paused = true;
         child.stdout.pause();
@@ -635,32 +420,24 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       const errCleaner = new Cleaner(false);
       child.stderr.on('data', chunk => take(chunk, errCleaner, tails[1]));
       child.on('error', reject);
-      child.on('close', (code, signal) => {
-        HOST_INTERRUPTERS.delete(hostName);
-        if (idleTimer) clearInterval(idleTimer);
-        if (killTimer) clearTimeout(killTimer);
-        resolve({code, signal});
-      });
+      child.on('close', (code, signal) => resolve({code, signal}));
     });
   } catch (err) {
-    HOST_INTERRUPTERS.delete(hostName);
-    if (idleTimer) clearInterval(idleTimer);
-    if (killTimer) clearTimeout(killTimer);
-    await new Promise(resolve => log.end(resolve));
     throw new Error(`failed to spawn for ${hostName}: ${err.message}`);
-  }
-
-  await new Promise(resolve => log.end(resolve));
-  // A host without the playbook ran nothing, so its log is empty noise.
-  if (noExec) {
-    unlinkSync(logPath);
-    logPath = '';
+  } finally {
+    HOST_INTERRUPTERS.delete(hostName);
+    clearInterval(idleTimer);
+    clearTimeout(killTimer);
+    await new Promise(resolve => log.end(resolve));
   }
   for (const lines of tails) lines.end();
 
   let events = [];
   let explained = false;
-  if (!noExec) {
+  if (notThere) {
+    unlinkSync(logPath); // nothing ran, so it is empty
+    logPath = '';
+  } else {
     try {
       const text = await getSidecarText();
       ({events, explained} = eachFailureOnce(parseSidecar(text, hostName), failedSections));
@@ -668,353 +445,76 @@ async function runHost({playbook, hostName, makeChild, getSidecarText, onChunk, 
       process.stderr.write(`playbash: failed to fetch sidecar for ${hostName}: ${err.message}\n`);
     }
   }
+  if (stopped) events.push({level: 'action', kind: stopped.kind, msg: stopped.msg});
 
-  // Emit a sidecar event for stuck-process detection so the notification
-  // summary (--report) has a single source of truth for all actionable
-  // events. The sidecar file on the remote host won't contain this (the
-  // process was killed), so we inject it into the parsed events array.
-  // A host stopped by Ctrl-C is the operator's own act, not a finding.
-  if (stuckReason && stuckReason !== 'interrupted') {
-    const stuckEvent = {
-      ts: new Date().toISOString(),
-      level: 'action'
-    };
-    if (stuckReason === 'sudo') {
-      stuckEvent.kind = 'needs-sudo';
-      stuckEvent.msg = 'playbook prompted for password';
-    } else if (stuckReason === 'wrong password') {
-      stuckEvent.kind = 'wrong-password';
-      stuckEvent.msg = 'sudo password rejected';
-    } else {
-      stuckEvent.kind = 'stuck-idle';
-      stuckEvent.msg = `no output for ${Math.round(idleTimeoutMs / 1000)}s`;
-    }
-    events.push(stuckEvent);
-  }
-
-  const elapsedMs = Date.now() - start;
-  // A stuck run is treated as a failure regardless of how it exited
-  // (the kill we delivered may show as `signal SIGTERM` or as a
-  // wait-status from the wrapped script). The status word reflects the
-  // detection signal so the user can distinguish "needs sudo" from a
-  // genuine non-zero exit.
-  // On the noexec line runInstalledFirst pushes this machine's copy, so one
-  // that stands is a copy just staged that the host still can't execute.
-  const ok = !noExec && !stuckReason && !result.signal && result.code === 0;
-  const statusWord = noExec
-    ? 'not executable there'
-    : stuckReason
-      ? stuckReason === 'sudo'
-        ? 'needs sudo'
-        : stuckReason === 'wrong password'
-          ? 'wrong password'
-          : stuckReason === 'interrupted'
-            ? 'interrupted'
-            : 'stuck (idle)'
-      : result.signal
-        ? `signal ${result.signal}`
-        : `exit ${result.code}`;
+  const {code, signal} = result;
+  let statusWord = signal ? `signal ${signal}` : `exit ${code}`;
+  if (stopped) statusWord = stopped.word;
+  // runAttempts pushes this machine's copy on this answer, so one that stands
+  // is about a copy just staged.
+  if (notThere) statusWord = 'not executable there';
 
   return {
-    result,
+    ok: !notThere && !stopped && code === 0,
+    code,
+    statusWord,
+    notThere,
     events,
     logPath,
-    elapsedMs,
-    ok,
-    statusWord,
-    stuckReason,
-    noExec,
+    elapsedMs: Date.now() - start,
     tail: explained ? [] : tail
   };
 }
 
-// Run the host's own copy first. A host without it answers "not here" at
-// once, gets this machine's copy pushed, and runs again; a
-// failed push is that host's failure. `attempt` is {makeChild,
-// getSidecarText}; `pushAttempt` stages and returns the second one.
-async function runInstalledFirst(runAttempt, attempt, pushAttempt) {
-  const summary = await runAttempt(attempt);
-  if (!summary.noExec || !pushAttempt || cleaningUp) return summary;
-  let pushed;
-  try {
-    pushed = await pushAttempt();
-  } catch (err) {
-    return {
-      result: {code: 1, signal: null},
-      events: [],
-      logPath: '',
-      elapsedMs: summary.elapsedMs,
-      ok: false,
-      statusWord: truncateStatus(err.message),
-      stuckReason: null,
-      noExec: false,
-      tail: [],
-      label: '(pushed)'
-    };
-  }
-  return {...(await runAttempt(pushed)), label: '(pushed)'};
-}
+// --- what runs on a target ---
 
-// Single-host wrapper around runHost: owns a Rectangle for live output,
-// prints the status line and summary, and exits with the host's exit
-// code. Used by both the remote and local single-host paths.
-async function runHostSingle({
-  playbook,
-  hostName,
-  label,
-  rectHeight,
-  verbose,
-  report,
-  sudoPassword,
-  makeChild,
-  getSidecarText,
-  pushAttempt
-}) {
-  const rect = new Rectangle(rectHeight);
-  rect.start();
+export const forHost = (template, hostName) => template.replaceAll('{host}', () => hostName);
 
-  let live = true;
-  const note = text => {
-    if (!live) return;
-    if (rect.active) rect.feed(`\n${COLOR.magenta}${text}${COLOR.reset}\n`);
-    else show(`${text}\n`);
-  };
-  setLiveDisplay({
-    finish: () => {
-      live = false;
-      rect.finish();
-    },
-    interrupt:
-      rect.active || display.isTTY
-        ? () => {
-            const outcome = interruptHost(hostName);
-            if (!outcome) return false;
-            note(describeInterrupt(hostName, outcome));
-            outcome.delivered?.then(ok => ok || note(undelivered(hostName)));
-            return true;
-          }
-        : null
-  });
-
-  display.once('error', () => {
-    if (live && process.stderr.isTTY) {
-      process.stderr.write('playbash: the reader quit; the run goes on, and Ctrl-C cancels it\n');
-    }
-  });
-
-  const outlet = new Outlet();
-  let summary;
-  try {
-    summary = await runInstalledFirst(
-      attempt =>
-        runHost({
-          playbook,
-          hostName,
-          ...attempt,
-          sudoPassword,
-          onChunk: text => (rect.active ? rect.feed(text) : outlet.feed(text))
-        }),
-      {makeChild, getSidecarText},
-      pushAttempt
-    );
-  } catch (err) {
-    live = false;
-    setLiveDisplay(null);
-    rect.finish();
-    die(err.message, 1);
-  }
-
-  live = false;
-  setLiveDisplay(null);
-  rect.finish();
-  outlet.end();
-
-  const elapsed = (summary.elapsedMs / 1000).toFixed(1);
-  show(
-    buildStatusLine({
-      ok: summary.ok,
-      hostName,
-      playbook,
-      label: summary.label ?? label,
-      status: summary.statusWord,
-      elapsed
-    }) + '\n'
-  );
-  renderSummary(summary.events, {verbose});
-  if (!summary.ok) {
-    renderFailureTail(summary.tail);
-    showWayToLog(hostName, playbook, summary.logPath);
-  }
-
-  if (report) {
-    const text = formatPlainReport({
-      hostName,
-      playbook,
-      ok: summary.ok,
-      statusWord: summary.statusWord,
-      events: summary.events,
-      logPath: summary.logPath,
-      elapsedMs: summary.elapsedMs
-    });
-    if (text) process.stdout.write(text);
-  }
-
-  // Skip if a signal handler is already cleaning up — its async cleanup
-  // will call process.exit(130) once the remote-kill ssh subprocesses
-  // have had a chance to deliver their commands. Without this guard,
-  // our normal exit could race with cleanup and cut it short.
-  if (!cleaningUp) await finish(summary.ok ? 0 : summary.result.code || 1);
-}
-
-// Render the captured tail of output (last few non-blank lines) under a
-// failed host's status line, unless its failed sections show theirs. Truncates each line to terminal width minus
-// the indent so it doesn't wrap and break the surrounding layout.
-function renderFailureTail(tail) {
-  if (!tail || tail.length === 0) return;
-  const cols = display.columns || 80;
-  const indent = '  … ';
-  const max = Math.max(20, cols - indent.length);
-  for (const line of tail) {
-    let truncated = line;
-    if (truncated.length > max) truncated = truncated.slice(0, max - 1) + '…';
-    show(`${COLOR.dim}${indent}${truncated}${COLOR.reset}\n`);
-  }
-}
-
-// Where a failed run's log is. The command opens the latest log of its kind,
-// so the path stays right after a rerun. A failed push ran nothing and has none.
-function showWayToLog(hostName, playbook, logPath) {
-  if (!logPath) return;
-  show(`  ${COLOR.dim}↳ playbash log ${hostName} ${playbook}\n    ${logPath}${COLOR.reset}\n`);
-}
-
-// --- shared utilities ---
-
-// Tiny per-host template substitution. Today only `{host}` is used, but
-// the regex form is general so future variables can slot in.
-export function expandTemplate(template, vars) {
-  return template.replace(/\{(\w+)\}/g, (m, key) => vars[key] ?? m);
-}
-
-// Validate a custom playbook path (slash convention). Returns 'file' or
-// 'dir' on success, throws Error with a clear message on failure. The
-// caller decides whether to die() or mark a single host as failed —
-// fanout needs the latter so a malformed templated path doesn't kill
-// in-flight runs on other hosts.
-//
-// File case: path must exist and be a regular file. The staging code
-// chmods the uploaded copy +x on the remote, so a non-executable source
-// file is fine — same as today.
-//
-// Directory case: must contain main.sh as the entry point, and main.sh
-// must be a regular executable file. We require the executable bit on
-// purpose so the playbook is "runnable by hand" inside the dir for
-// debugging — same property the design doc calls out for single files.
+// 'file' or 'dir'. Throws for a path that can't run as a playbook. A file needs
+// no exec bit, since its staged copy gets one; a folder's main.sh does, so that
+// it also runs by hand.
 export function validateCustomPlaybookPath(path) {
   if (!existsSync(path)) throw new Error(`script not found: ${path}`);
   const stats = statSync(path);
-  if (stats.isDirectory()) {
-    const entry = join(path, 'main.sh');
-    if (!existsSync(entry)) {
-      throw new Error(`directory playbook ${path} has no main.sh entry point`);
-    }
-    const entryStats = statSync(entry);
-    if (!entryStats.isFile()) {
-      throw new Error(`${entry} is not a regular file`);
-    }
-    if ((entryStats.mode & 0o111) === 0) {
-      throw new Error(`${entry} must be executable (run: chmod +x ${entry})`);
-    }
-    return 'dir';
+  if (stats.isFile()) return 'file';
+  if (!stats.isDirectory()) throw new Error(`${path} is not a regular file or directory`);
+  const entry = join(path, 'main.sh');
+  if (!existsSync(entry)) throw new Error(`directory playbook ${path} has no main.sh entry point`);
+  const entryStats = statSync(entry);
+  if (!entryStats.isFile()) throw new Error(`${entry} is not a regular file`);
+  if ((entryStats.mode & 0o111) === 0) {
+    throw new Error(`${entry} must be executable (run: chmod +x ${entry})`);
   }
-  if (!stats.isFile()) {
-    throw new Error(`${path} is not a regular file or directory`);
-  }
-  return 'file';
+  return 'dir';
 }
 
-// --- shared spawn / job-prep helpers ---
-//
-// runRemote, runLocally, and runFanout's per-host launcher all build a job:
-// the wrapper, the playbook, and the libs folder, as shell words for the
-// host's command line.
-//
-// Each helper either returns a value or throws Error. The caller decides
-// whether to die() (single-host paths) or mark a per-host failure
-// (fan-out path) — neither helper does any output of its own.
-
-const CHILD_SPAWN_OPTS = {
-  stdio: ['ignore', 'pipe', 'pipe'],
-  detached: true // own process group so killChild can group-kill
-};
-const CHILD_SPAWN_OPTS_SUDO = {
-  stdio: ['pipe', 'pipe', 'pipe'],
-  detached: true
-};
-
-// Build a fresh per-run sidecar report path. `/tmp` works on every Unix we
-// support without thinking about $TMPDIR.
-function makeReportPath() {
-  return `/tmp/playbash-report-${randomBytes(8).toString('hex')}.jsonl`;
-}
-
-// Build the wrapper/playbook/libs triple for an ssh-backed run. Throws on
-// validation or staging failure; the caller wraps in try/catch and either
-// die()s (single-host) or marks the host as a per-host failure (fan-out).
-// The wrapper and the helper always come from the staging folder.
-//
-//   inPlace=true   → the host's own playbook, after staging the wrapper and
-//                    the helper (probe + upload); exec: the wrapper as the
-//                    cache knows it. The command line checks the files exist
-//   inPlace=false  → push: the playbook (or directory tree) staged beside
-//                    them; exec: the wrapper uploaded past the cache
-async function prepareRemoteJob({
-  playbook,
-  customPath,
-  customPathKind,
-  hostName,
-  address,
-  inPlace
-}) {
-  if (!playbook) {
-    return {
-      wrapperPath: await ensureWrapper(address, hostName, {force: !inPlace}),
-      guarded: inPlace
-    };
+// The words of a host's command line, after staging what it runs. `inPlace`
+// runs the host's own playbook; without it, this machine's copy goes there.
+async function prepareRemoteJob({playbook, command, customPath}, {name, address}, inPlace) {
+  const words = {wrapperPath: WRAPPER_STAGED, libs: STAGING_DIR, guarded: inPlace};
+  if (command) {
+    await ensureWrapper(address, name, {force: !inPlace});
+    return words;
   }
   if (inPlace) {
-    await stageLibs(address, hostName);
-    return {
-      wrapperPath: WRAPPER_STAGED,
-      playbook: shellQuotePath(`~/.local/bin/${PLAYBOOK_PREFIX}${playbook}`),
-      libs: STAGING_DIR,
-      guarded: true
-    };
+    await stageLibs(address, name);
+    return {...words, playbook: shellQuotePath(`~/.local/bin/${PLAYBOOK_PREFIX}${playbook}`)};
   }
-  const resolvedPath = customPath ? expandTemplate(customPath, {host: hostName}) : null;
-  let kind = 'file';
-  // Trust the dispatcher's pre-computed kind for non-templated paths; only
-  // templated paths (customPathKind === null) need per-host validation here.
-  if (resolvedPath) kind = customPathKind ?? validateCustomPlaybookPath(resolvedPath); // throws
-  const remoteName =
-    kind === 'dir'
-      ? await stagePlaybookDir(address, hostName, resolvedPath)
-      : await stagePlaybookFiles(address, hostName, playbook, resolvedPath);
-  return {
-    wrapperPath: WRAPPER_STAGED,
-    playbook: shellQuotePath(`${STAGING_DIR}/${remoteName}`),
-    libs: STAGING_DIR
-  };
+  const path = customPath && forHost(customPath, name);
+  const staged =
+    path && validateCustomPlaybookPath(path) === 'dir'
+      ? await stagePlaybookDir(address, name, path)
+      : await stagePlaybookFiles(address, name, playbook, path);
+  return {...words, playbook: shellQuotePath(`${STAGING_DIR}/${staged}`)};
 }
 
 // A path runs in place, absolute so a directory's main.sh finds its
 // siblings through $0; a file without its exec bit runs by its #! line, as
-// the executable copy push mode stages on a remote host would.
-function localPlaybookCommand({playbook, customPath, customPathKind, hostName}) {
+// the executable copy on a remote host does.
+function localPlaybookCommand({playbook, customPath}, hostName) {
   if (!customPath) return [requirePlaybook(playbook)];
-  const path = resolve(expandTemplate(customPath, {host: hostName}));
-  const kind = customPathKind ?? validateCustomPlaybookPath(path);
-  if (kind === 'dir') return [join(path, 'main.sh')];
+  const path = resolve(forHost(customPath, hostName));
+  if (validateCustomPlaybookPath(path) === 'dir') return [join(path, 'main.sh')];
   try {
     accessSync(path, constants.X_OK);
     return [path];
@@ -1027,442 +527,313 @@ function localPlaybookCommand({playbook, customPath, customPathKind, hostName}) 
   }
 }
 
-// The one attempt of an @self run. Throws if the playbook is not found
-// here — caller decides die vs per-host fail.
-function localAttempt({playbook, command, customPath, customPathKind, hostName, sudoPassword}) {
-  const words = command
-    ? []
-    : localPlaybookCommand({playbook, customPath, customPathKind, hostName});
+function prepareLocalJob(job, {name}) {
+  const words = job.command ? [] : localPlaybookCommand(job, name);
   const libs = stageLocalLibs();
-  const job = {
+  return {
     wrapperPath: shellQuote(join(libs, 'playbash-wrap.py')),
     playbook: words.map(shellQuote).join(' '),
     libs: shellQuote(libs)
   };
-  return attemptOf({job, playbook, command, hostName, sudoPassword});
 }
 
-// Spawn the child that runs `line` on a host, and register it for
-// cleanup. The wrapper's PID gets filled in later, when runHost parses its
-// `__playbash_wrap_pid` preamble. sshd passes no TERM, so neither do we.
-function makeHostChild(address, line, sudoPassword) {
-  const [command, ...args] = onHost(address, line);
-  const child = spawn(command, args, {
-    ...(sudoPassword ? CHILD_SPAWN_OPTS_SUDO : CHILD_SPAWN_OPTS),
-    env: address ? process.env : {...process.env, TERM: undefined}
-  });
-  if (child.pid) WRAPPERS.set(child.pid, {address, pid: null, features: new Set()});
-  return child;
-}
-
-// Build a "fetch and clean up the sidecar file" closure. Returns an
-// empty-string fetcher if reportPath is falsy (exec mode, no sidecar).
-function makeSidecarFetcher(address, reportPath) {
-  if (!reportPath) return async () => '';
-  const line = `cat ${reportPath} 2>/dev/null; rm -f ${reportPath}`;
-  return async () => (await (address ? sshRun(address, line) : localRun(line))).stdout;
-}
-
-// One attempt for `job`: the command line and the sidecar it writes, at a
-// fresh report path each time. With no address, it runs here.
-function attemptOf({job, playbook, command, hostName, address, sudoPassword}) {
-  const reportPath = playbook ? makeReportPath() : '';
+// One attempt: what starts its child, and what reads and removes the events
+// file it writes, at a path of its own.
+function attemptOf({command, sudoPassword}, {name, address, isSelf}, words) {
+  const host = isSelf ? null : address;
+  const reportPath = `/tmp/playbash-report-${randomBytes(8).toString('hex')}.jsonl`;
+  const readReport = `cat ${reportPath} 2>/dev/null; rm -f ${reportPath}`;
   return {
-    makeChild: ({cols, rows}) => {
-      const line = command
-        ? buildExecCommand({cols, rows, command, ...job})
-        : buildPlaybookCommand({reportPath, hostName, cols, rows, ...job});
-      return makeHostChild(address, line, sudoPassword);
+    makeChild(size) {
+      const line = commandLine({command, hostName: name, reportPath, size, words});
+      const [program, ...args] = onHost(host, line);
+      const child = spawn(program, args, {
+        stdio: [sudoPassword ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        detached: true,
+        // sshd passes no TERM, so neither does @self
+        env: isSelf ? {...process.env, TERM: undefined} : process.env
+      });
+      if (child.pid) WRAPPERS.set(child.pid, {address: host, pid: null});
+      return child;
     },
-    getSidecarText: makeSidecarFetcher(address, reportPath)
+    async getSidecarText() {
+      if (command) return '';
+      return (await (isSelf ? localRun(readReport) : sshRun(address, readReport))).stdout;
+    }
   };
 }
 
-// The attempts for one remote host: its own copy first, with a pushed
-// second attempt when the host has none; `push` stages from the start.
-async function remoteAttempts({
-  playbook,
-  command,
-  customPath,
-  customPathKind,
-  hostName,
-  address,
-  push,
-  sudoPassword
-}) {
-  const attemptFor = async inPlace =>
-    attemptOf({
-      job: await prepareRemoteJob({
-        playbook,
-        customPath,
-        customPathKind,
-        hostName,
-        address,
-        inPlace
-      }),
-      playbook,
-      command,
-      hostName,
-      address,
-      sudoPassword
-    });
-  if (push) return {attempt: await attemptFor(false), pushAttempt: null};
-  return {attempt: await attemptFor(true), pushAttempt: () => attemptFor(false)};
+// The attempts for a target: `first`, and `push`, which stages and returns a
+// second one for a host that answers that it lacks the first one's files.
+async function attemptsFor(job, target) {
+  if (target.isSelf) return {first: attemptOf(job, target, prepareLocalJob(job, target))};
+  const attempt = async inPlace =>
+    attemptOf(job, target, await prepareRemoteJob(job, target, inPlace));
+  if (job.push) return {first: await attempt(false)};
+  return {first: await attempt(true), push: () => attempt(false)};
 }
 
-// --- runRemote / runLocally / runFanout ---
+// A push that fails is that host's failure.
+async function runAttempts({first, push}, runOne) {
+  const summary = await runOne(first);
+  if (!summary.notThere || !push || cleaningUp) return summary;
+  const label = '(pushed)';
+  let second;
+  try {
+    second = await push();
+  } catch (err) {
+    return {
+      ok: false,
+      code: 1,
+      statusWord: truncateStatus(err.message),
+      events: [],
+      logPath: '',
+      elapsedMs: summary.elapsedMs,
+      tail: [],
+      label
+    };
+  }
+  return {...(await runOne(second)), label};
+}
 
-export async function runRemote({
-  playbook,
-  command,
-  customPath,
-  customPathKind,
-  hostName,
-  address,
-  rectHeight,
-  verbose,
-  report,
-  push,
-  sudoPassword
-}) {
+// --- one target ---
+
+// Runs the job, shows its output and summary, and exits with its exit code.
+export async function runSingle(job, target, {rectHeight, verbose, report}) {
+  const {sudoPassword} = job;
+  const hostName = target.name;
+  const playbook = job.playbook || 'exec';
   let attempts;
   try {
-    attempts = await remoteAttempts({
-      playbook,
-      command,
-      customPath,
-      customPathKind,
-      hostName,
-      address,
-      push,
-      sudoPassword
-    });
+    attempts = await attemptsFor(job, target);
   } catch (err) {
     die(err.message);
   }
-  await runHostSingle({
-    playbook: playbook || 'exec',
-    hostName,
-    rectHeight,
-    verbose,
-    report,
-    sudoPassword,
-    label: null,
-    ...attempts.attempt,
-    pushAttempt: attempts.pushAttempt
-  });
-}
 
-export async function runLocally({
-  playbook,
-  command,
-  customPath,
-  customPathKind,
-  hostName,
-  rectHeight,
-  verbose,
-  report,
-  sudoPassword
-}) {
-  let attempt;
+  const rect = new Rectangle(rectHeight);
+  rect.start();
+  let live = true;
+  const endLive = () => {
+    live = false;
+    rect.finish();
+  };
+  const note = text => {
+    if (!live) return;
+    if (rect.active) rect.feed(`\n${COLOR.magenta}${text}${COLOR.reset}\n`);
+    else show(`${text}\n`);
+  };
+  const interrupt = () => {
+    const outcome = interruptHost(hostName);
+    if (!outcome) return false;
+    note(describeInterrupt(hostName, outcome));
+    outcome.delivered?.then(ok => ok || note(undelivered(hostName)));
+    return true;
+  };
+  setLiveDisplay({finish: endLive, interrupt: display.isTTY ? interrupt : null});
+
+  display.once('error', () => {
+    if (live && process.stderr.isTTY) {
+      process.stderr.write('playbash: the reader quit; the run goes on, and Ctrl-C cancels it\n');
+    }
+  });
+
+  const outlet = new Outlet();
+  const onChunk = text => (rect.active ? rect.feed(text) : outlet.feed(text));
+  let summary;
   try {
-    attempt = localAttempt({
-      playbook,
-      command,
-      customPath,
-      customPathKind,
-      hostName,
-      sudoPassword
-    });
+    summary = await runAttempts(attempts, attempt =>
+      runHost({label: playbook, hostName, ...attempt, sudoPassword, onChunk})
+    );
   } catch (err) {
-    die(err.message);
+    endLive();
+    die(err.message, 1);
   }
-  await runHostSingle({
-    playbook: playbook || 'exec',
-    hostName,
-    rectHeight,
-    verbose,
-    report,
-    sudoPassword,
-    label: '(local)',
-    ...attempt
-  });
+  setLiveDisplay(null);
+  endLive();
+  outlet.end();
+
+  const {ok, code, statusWord, events, logPath, elapsedMs, tail} = summary;
+  show(
+    buildStatusLine({
+      ok,
+      hostName,
+      playbook,
+      label: summary.label ?? (target.isSelf ? '(local)' : null),
+      status: statusWord,
+      elapsed: (elapsedMs / 1000).toFixed(1)
+    }) + '\n'
+  );
+  renderSummary(events, {verbose});
+  if (!ok) {
+    renderFailureTail(tail);
+    showWayToLog(hostName, playbook, logPath);
+  }
+  if (report) {
+    process.stdout.write(
+      formatPlainReport({hostName, playbook, ok, statusWord, events, logPath, elapsedMs})
+    );
+  }
+
+  // cancelAll exits by itself, once its kills have had their time.
+  if (!cleaningUp) await finish(ok ? 0 : code || 1);
 }
 
-// Render the post-run fan-out output: per-host summary lines in input
-// order, the footer (`done in Xs · N ok, M failed, ...`), and the
-// cross-host aggregated events section. Returns `{failCount}` so the
-// caller can set the process exit code.
-//
-// `showCapturedOutput` toggles between the two rendering modes:
-//   true  → exec/put/get — show each host's log, or a transfer's message,
-//           under its status line, no sidecar events (none were collected).
-//   false → playbook — show renderSummary(events) and, for failed hosts,
-//           the failure tail plus log path.
-async function renderFanoutSummary(slots, {logLabel, verbose, showCapturedOutput}) {
-  let okCount = 0;
-  let failCount = 0;
-  let offlineCount = 0;
-  let skippedCount = 0;
+// The last lines of a failed run, unless its failed sections show theirs.
+function renderFailureTail(tail) {
+  const indent = '  … ';
+  const max = Math.max(20, (display.columns || 80) - indent.length);
+  for (const line of tail) {
+    const shown = line.length > max ? line.slice(0, max - 1) + '…' : line;
+    show(`${COLOR.dim}${indent}${shown}${COLOR.reset}\n`);
+  }
+}
+
+// The command opens the latest log of its kind, so the path stays right after
+// a rerun. A failed push ran nothing and has none.
+function showWayToLog(hostName, playbook, logPath) {
+  if (!logPath) return;
+  show(`  ${COLOR.dim}↳ playbash log ${hostName} ${playbook}\n    ${logPath}${COLOR.reset}\n`);
+}
+
+// --- several targets ---
+
+// Runs `runTarget` for each target on the status board, `parallelLimit` at a
+// time or all at once, and returns the slots with what it resolved to.
+async function runOnBoard(
+  {targets, offline, parallelLimit},
+  {label, rectHeight, interruptible},
+  runTarget
+) {
+  const slots = targets.map(({name}) => new HostSlot(name, rectHeight));
+  const board = new StatusBoard(slots, {playbook: label, rectHeight});
+  board.start();
+
+  const interrupt = at => {
+    const name = board.focusAt(at - INTERRUPT_LOOKBACK_MS);
+    if (!name) return false;
+    const outcome = interruptHost(name);
+    if (outcome?.delivered) board.pinFocus(name, INTERRUPT_NOTICE_MS);
+    board.note(describeInterrupt(name, outcome), INTERRUPT_NOTICE_MS);
+    outcome?.delivered?.then(ok => ok || board.note(undelivered(name), INTERRUPT_NOTICE_MS));
+    return true;
+  };
+  setLiveDisplay({
+    finish: () => board.finish(),
+    interrupt: interruptible && board.active ? interrupt : null
+  });
+
+  const queue = targets.values();
+  const worker = async () => {
+    for (const target of queue) {
+      const {name} = target;
+      if (offline.has(name)) {
+        board.hostFinished(name, {ok: false, statusWord: offline.get(name), isOffline: true});
+        continue;
+      }
+      board.hostStarted(name);
+      board.hostFinished(name, await runTarget(target, board));
+    }
+  };
+  const workers = Math.min(parallelLimit || Infinity, targets.length);
+  await Promise.all(Array.from({length: workers}, worker));
+
+  setLiveDisplay(null);
+  board.finish();
+  return slots;
+}
+
+export async function runFanout(job, validated, {rectHeight, verbose, report}) {
+  const {command, customPath, sudoPassword} = job;
+  const label = job.playbook || 'exec';
+
+  const runTarget = async (target, board) => {
+    const {name} = target;
+    // Not every host has a path of its own for a templated one.
+    if (customPath && !existsSync(forHost(customPath, name))) {
+      return {ok: true, statusWord: 'skipped'};
+    }
+    let attempts;
+    try {
+      attempts = await attemptsFor(job, target);
+    } catch (err) {
+      const noScript = target.isSelf && !customPath;
+      return {ok: false, statusWord: noScript ? 'no script' : truncateStatus(err.message)};
+    }
+    const onChunk = text => board.hostChunk(name, text);
+    try {
+      return await runAttempts(attempts, attempt =>
+        runHost({label, hostName: name, ...attempt, sudoPassword, onChunk})
+      );
+    } catch (err) {
+      process.stderr.write(`playbash: ${name}: ${err.message}\n`);
+      return {ok: false, statusWord: 'spawn err'};
+    }
+  };
+
+  const slots = await runOnBoard(validated, {label, rectHeight, interruptible: true}, runTarget);
+  await endFanout(slots, {label, verbose, report, showOutput: Boolean(command)});
+}
+
+// put's and get's way to several targets. `transfer` does one and returns
+// what to say about it.
+export async function runTransfers(label, validated, transfer) {
+  const runTarget = async target => {
+    const start = Date.now();
+    const outcome = await transfer(target).then(
+      message => ({ok: true, message}),
+      err => ({ok: false, statusWord: truncateStatus(err.message), message: err.message})
+    );
+    return {...outcome, elapsedMs: Date.now() - start};
+  };
+  const slots = await runOnBoard(validated, {label, rectHeight: 0}, runTarget);
+  await endFanout(slots, {label, showOutput: true});
+}
+
+// The summary of every host in the order of the targets, the totals, and the
+// events several hosts share. Exits 1 when a host failed. `showOutput` prints
+// each host's log, or a transfer's message, in place of its events.
+async function endFanout(slots, {label, verbose, report, showOutput}) {
+  const counts = {ok: 0, failed: 0, skipped: 0, offline: 0};
   for (const slot of slots) {
-    if (slot.isOffline) offlineCount++;
-    else if (slot.statusWord === 'skipped') skippedCount++;
-    else if (slot.state === 'ok') okCount++;
-    else failCount++;
-    const elapsed = (slot.elapsedMs / 1000).toFixed(1);
+    const ok = slot.state === 'ok';
+    const ran = !slot.isOffline && slot.statusWord !== 'skipped';
+    if (slot.isOffline) ++counts.offline;
+    else if (!ran) ++counts.skipped;
+    else ++counts[ok ? 'ok' : 'failed'];
     show(
       buildStatusLine({
-        ok: slot.state === 'ok',
+        ok,
         hostName: slot.name,
-        playbook: logLabel,
+        playbook: label,
         label: slot.label,
         status: slot.statusWord,
-        elapsed
+        elapsed: (slot.elapsedMs / 1000).toFixed(1)
       }) + '\n'
     );
-    if (showCapturedOutput) {
+    if (showOutput) {
       if (slot.message) {
         for (const line of slot.message.split(/\r?\n/)) show(`  ${line}\n`);
       }
       if (slot.logPath) await showLog(slot.logPath, '  ');
-      if (slot.state !== 'ok' && !slot.isOffline && slot.statusWord !== 'skipped') {
-        showWayToLog(slot.name, logLabel, slot.logPath);
-      }
     } else {
       renderSummary(slot.events, {verbose});
-      if (slot.state !== 'ok') {
-        renderFailureTail(slot.tail);
-        showWayToLog(slot.name, logLabel, slot.logPath);
-      }
+      if (!ok) renderFailureTail(slot.tail);
     }
+    if (!ok && ran) showWayToLog(slot.name, label, slot.logPath);
   }
 
-  // Footer line + cross-host aggregation.
-  const ranSlots = slots.filter(s => !s.isOffline && s.statusWord !== 'skipped');
-  const totalElapsed =
-    ranSlots.length > 0 ? ((Date.now() - ranSlots[0].startedAt) / 1000).toFixed(1) : '0.0';
-  const summaryParts = [];
-  if (okCount > 0) summaryParts.push(`${okCount} ok`);
-  if (failCount > 0)
-    summaryParts.push(`${COLOR.bold}${COLOR.red}${failCount} failed${COLOR.reset}`);
-  if (skippedCount > 0) summaryParts.push(`${COLOR.dim}${skippedCount} skipped${COLOR.reset}`);
-  if (offlineCount > 0) summaryParts.push(`${COLOR.dim}${offlineCount} offline${COLOR.reset}`);
-  show(`\n${COLOR.dim}done in ${totalElapsed}s${COLOR.reset} · ${summaryParts.join(', ')}\n`);
+  const first = slots.find(s => !s.isOffline && s.statusWord !== 'skipped');
+  const elapsed = first ? ((Date.now() - first.startedAt) / 1000).toFixed(1) : '0.0';
+  const {bold, red, dim, reset} = COLOR;
+  const totals = [];
+  if (counts.ok > 0) totals.push(`${counts.ok} ok`);
+  if (counts.failed > 0) totals.push(`${bold}${red}${counts.failed} failed${reset}`);
+  if (counts.skipped > 0) totals.push(`${dim}${counts.skipped} skipped${reset}`);
+  if (counts.offline > 0) totals.push(`${dim}${counts.offline} offline${reset}`);
+  show(`\n${dim}done in ${elapsed}s${reset} · ${totals.join(', ')}\n`);
 
   renderAggregated(aggregateEvents(slots));
+  if (report) process.stdout.write(formatPlainFanoutReport(slots, {playbook: label}));
 
-  return {failCount};
-}
-
-// Run a list of targets in parallel through the StatusBoard, then print
-// per-host summaries (in input order) and the aggregated section.
-// When `transfer` is provided (for put/get), each host runs the simple
-// transfer callback instead of the full runHost pipeline.
-export async function runFanout({
-  playbook,
-  command,
-  customPath,
-  customPathKind,
-  targets,
-  rectHeight,
-  verbose,
-  report,
-  parallelLimit,
-  push,
-  offlineNames,
-  offlineReasons,
-  transfer,
-  sudoPassword
-}) {
-  const logLabel = playbook || transfer?.label || 'exec';
-  const effectiveRect = transfer ? 0 : (rectHeight ?? 5);
-  const slots = targets.map(t => new HostSlot(t.name, t.address, effectiveRect));
-  const board = new StatusBoard(slots, {playbook: logLabel, rectHeight: effectiveRect});
-  board.start();
-
-  setLiveDisplay({
-    finish: () => board.finish(),
-    interrupt:
-      !transfer && board.active
-        ? at => {
-            const name = board.focusAt(at - INTERRUPT_LOOKBACK_MS);
-            if (!name) return false;
-            const outcome = interruptHost(name);
-            if (outcome?.kind === 'section') board.pinFocus(name, INTERRUPT_NOTICE_MS);
-            board.note(describeInterrupt(name, outcome), INTERRUPT_NOTICE_MS);
-            outcome?.delivered?.then(
-              ok => ok || board.note(undelivered(name), INTERRUPT_NOTICE_MS)
-            );
-            return true;
-          }
-        : null
-  });
-
-  const launchOne = async slot => {
-    if (offlineNames.has(slot.name)) {
-      const reason = offlineReasons?.get(slot.name) || 'offline';
-      board.hostFinished(slot.name, {
-        ok: false,
-        statusWord: reason,
-        isOffline: true,
-        events: [],
-        logPath: '',
-        elapsedMs: 0
-      });
-      return;
-    }
-    board.hostStarted(slot.name);
-
-    // Transfer mode (put/get): simple async callback, no PTY/sidecar/log.
-    if (transfer) {
-      const start = Date.now();
-      try {
-        const message = await transfer.fn(slot.name, slot.address);
-        const summary = {
-          ok: true,
-          statusWord: '',
-          events: [],
-          logPath: '',
-          elapsedMs: Date.now() - start
-        };
-        if (message) summary.message = message;
-        board.hostFinished(slot.name, summary);
-      } catch (err) {
-        const detail = err.stderr ? `${err.message}\n${err.stderr}` : err.message;
-        board.hostFinished(slot.name, {
-          ok: false,
-          statusWord: truncateStatus(err.message),
-          message: detail,
-          events: [],
-          logPath: '',
-          elapsedMs: Date.now() - start
-        });
-      }
-      return;
-    }
-
-    // Per-host template miss is a "skip" (expected — not every host
-    // has a `./reports/{host}/`); other validation/staging errors are
-    // "fail this host" so other in-flight runs are not affected.
-    const resolvedPath = customPath ? expandTemplate(customPath, {host: slot.name}) : null;
-    if (resolvedPath && !existsSync(resolvedPath)) {
-      board.hostFinished(slot.name, {
-        ok: true,
-        statusWord: 'skipped',
-        events: [],
-        logPath: '',
-        elapsedMs: 0
-      });
-      return;
-    }
-
-    const isSelf = await isSelfAddress(slot.address);
-    let attempt;
-    let pushAttempt = null;
-
-    if (isSelf) {
-      try {
-        attempt = localAttempt({
-          playbook,
-          command,
-          customPath,
-          customPathKind,
-          hostName: slot.name,
-          sudoPassword
-        });
-      } catch (err) {
-        board.hostFinished(slot.name, {
-          ok: false,
-          statusWord: customPath ? truncateStatus(err.message) : 'no script',
-          events: [],
-          logPath: '',
-          elapsedMs: 0
-        });
-        return;
-      }
-    } else {
-      try {
-        ({attempt, pushAttempt} = await remoteAttempts({
-          playbook,
-          command,
-          customPath,
-          customPathKind,
-          hostName: slot.name,
-          address: slot.address,
-          push,
-          sudoPassword
-        }));
-      } catch (err) {
-        board.hostFinished(slot.name, {
-          ok: false,
-          statusWord: truncateStatus(err.message),
-          events: [],
-          logPath: '',
-          elapsedMs: 0
-        });
-        return;
-      }
-    }
-
-    try {
-      const summary = await runInstalledFirst(
-        next =>
-          runHost({
-            playbook: logLabel,
-            hostName: slot.name,
-            ...next,
-            sudoPassword,
-            onChunk: text => board.hostChunk(slot.name, text)
-          }),
-        attempt,
-        pushAttempt
-      );
-      board.hostFinished(slot.name, summary);
-    } catch (err) {
-      board.hostFinished(slot.name, {
-        ok: false,
-        statusWord: 'spawn err',
-        events: [],
-        logPath: '',
-        elapsedMs: 0
-      });
-      process.stderr.write(`playbash: ${slot.name}: ${err.message}\n`);
-    }
-  };
-
-  // Concurrency-limited launcher. parallelLimit === 0 means unlimited.
-  const queue = [...slots];
-  const inFlight = new Set();
-  const limit = parallelLimit > 0 ? parallelLimit : queue.length;
-  const launchNext = () => {
-    while (queue.length > 0 && inFlight.size < limit) {
-      const slot = queue.shift();
-      const p = launchOne(slot).finally(() => {
-        inFlight.delete(p);
-        launchNext();
-      });
-      inFlight.add(p);
-    }
-  };
-  launchNext();
-  while (inFlight.size > 0) {
-    await Promise.race(inFlight);
-  }
-
-  setLiveDisplay(null);
-  board.finish();
-
-  const {failCount} = await renderFanoutSummary(slots, {
-    logLabel,
-    verbose,
-    showCapturedOutput: !!(transfer || command)
-  });
-
-  if (report) {
-    const text = formatPlainFanoutReport(slots, {playbook: logLabel});
-    if (text) process.stdout.write(text);
-  }
-
-  // Skip if a signal handler is already cleaning up — see runHostSingle.
-  if (!cleaningUp) await finish(failCount > 0 ? 1 : 0);
+  if (!cleaningUp) await finish(counts.failed > 0 ? 1 : 0);
 }

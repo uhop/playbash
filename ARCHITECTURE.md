@@ -20,8 +20,10 @@ src/
   sidecar.js          # JSON-lines events: parsing, per-host summary, cross-host aggregation
   transfer.js         # put and get, over ssh or a local sh for @self
   commands.js         # list, hosts, log, the hidden completion helpers, --bash-completion
+  logs.js             # the run logs: listing and measuring them
   doctor.js           # playbash doctor: operator environment and per-host checks
   capabilities.js     # per-host zstd probe and its cache
+  host-cache.js       # what playbash remembers about a host, a JSON file each
   paths.js            # path constants; finds remote/, examples/, completion.bash beside itself
   shell-escape.js     # quoting for remote command lines
   subprocess.js       # short-lived subprocess helper
@@ -42,13 +44,14 @@ dev-docs/
 ## Module dependency graph
 
 ```
-bin/playbash ── runner, commands, transfer, inventory, output, doctor, errors
-runner ──────── output, render, inventory, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
-staging ─────── runner (registerChild, read at call time), capabilities, output, playbooks, paths, shell-escape
-transfer ────── runner, staging, capabilities, inventory, output, shell-escape, errors
-doctor ──────── capabilities, inventory, playbooks, paths, output, shell-escape, ssh-config, subprocess
-commands ────── inventory, playbooks, paths, output, errors
-capabilities ── staging (sshRun)
+bin/playbash ── runner, commands, transfer, inventory, output, doctor, paths, errors
+runner ──────── output, render, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
+staging ─────── runner (registerChild, read at call time), capabilities, host-cache, output, playbooks, paths, shell-escape
+transfer ────── runner, staging, capabilities, output, shell-escape, errors
+doctor ──────── capabilities, inventory, logs, playbooks, paths, output, shell-escape, ssh-config, subprocess
+commands ────── inventory, logs, playbooks, paths, output, errors
+capabilities ── staging (sshRun), host-cache
+logs ────────── paths
 playbooks ───── paths
 sidecar ─────── output
 render ──────── output

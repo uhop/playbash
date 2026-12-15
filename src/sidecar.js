@@ -122,17 +122,14 @@ export function renderAggregated(aggregated) {
   }
 }
 
-// --- Plain-text report for --report flag ---
+// --- --report's text ---
 //
-// Produces a plain-text (no ANSI) summary of actionable events suitable
-// for piping to sendmail or other notification channels. Returns an empty
-// string when there is nothing to report (clean run, no actionable events).
+// Empty for a clean run with nothing to act on.
 
 function actionableEvents(events) {
   return events.filter(ev => ev.level === 'action' || ev.level === 'error' || isFailedSection(ev));
 }
 
-// Format a single host's actionable events as plain-text lines.
 function formatHostEvents(events) {
   return events.map(ev => {
     const kind = ev.level === 'error' ? 'error' : ev.kind || 'unknown';
@@ -141,7 +138,6 @@ function formatHostEvents(events) {
   });
 }
 
-// Single-host plain-text report.
 export function formatPlainReport({
   hostName,
   playbook,
@@ -171,15 +167,13 @@ export function formatPlainReport({
   return lines.join('\n');
 }
 
-// Fan-out plain-text report.
 export function formatPlainFanoutReport(slots, {playbook}) {
   const ts = new Date().toISOString().replace(/T/, ' ').replace(/\..+/, '');
 
-  // Collect hosts that have actionable events or failed.
   const reportable = [];
   for (const slot of slots) {
     if (slot.isOffline || slot.statusWord === 'skipped') continue;
-    const notable = actionableEvents(slot.events || []);
+    const notable = actionableEvents(slot.events);
     if (notable.length > 0 || slot.state !== 'ok') {
       reportable.push({slot, notable});
     }
@@ -210,7 +204,6 @@ export function formatPlainFanoutReport(slots, {playbook}) {
     }
   }
 
-  // Cross-host aggregation
   const aggregated = aggregateEvents(slots);
   if (aggregated.length > 0) {
     lines.push('');

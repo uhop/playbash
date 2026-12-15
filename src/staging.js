@@ -1,23 +1,15 @@
-// src/staging.js — file staging into ~/.cache/playbash-staging on a host.
+// src/staging.js — what a run puts in ~/.cache/playbash-staging on a host, and
+// the local and remote shells that do it.
 //
-// Every run stages the package's PTY wrapper and helper library there, so a
-// playbook sources its helper via PLAYBASH_LIBS=<staging>, and a hand run
-// finds it at the same default path on any host playbash has reached. A
-// remote SHA-256 probe (one ssh round trip) decides what to upload: the
-// remote is the source of truth, so deleted, changed, or older copies are
-// re-uploaded. `exec` needs only the wrapper and stages it through a local
-// cache under ~/.cache/playbash/staging/<hostName>.json, keyed by the
-// wrapper's SHA-256, with no probe; its command line checks the file exists,
-// and the runner stages it again when a host has lost it.
+// Every run stages the package's wrapper and helpers there (LIB_FILES). One ssh
+// call compares SHA-256 hashes, so the host's own files decide what to upload.
+// `exec` needs the wrapper alone and trusts a local record of it, with no such
+// call; its command line checks that the file is there.
 //
-// A playbook pushed to a host goes to the same folder in one of two shapes:
-// a single file (uploaded as STAGING_DIR/<filename>), and a directory tree
-// (tar'd and extracted into STAGING_DIR/<dirname>/, with main.sh as the
-// entry point). Directory playbooks always re-tar the whole tree.
+// A pushed playbook lands beside them: a file, or a folder with its main.sh.
 
 import {createHash} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
 import {basename as pathBasename, join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {pipeline} from 'node:stream/promises';
@@ -30,15 +22,12 @@ import {plainText} from './output.js';
 import {registerChild} from './runner.js';
 import {shellQuote} from './shell-escape.js';
 import {hostHasZstd} from './capabilities.js';
+import {hostCache} from './host-cache.js';
 
 export const WRAPPER_STAGED = `${STAGING_DIR}/playbash-wrap.py`;
-const CACHE_DIR = join(homedir(), '.cache', 'playbash', 'staging');
 
-// Directory playbook names go into shell command lines (rm -rf, mkdir, tar
-// extract). Restrict to a safe character set, and reserve names that would
-// collide with the staged libraries at the staging root.
+// A folder's name goes into `rm -rf` on the host, unquoted.
 const SAFE_DIR_NAME_RE = /^[a-zA-Z0-9._-]+$/;
-// The package's files every run stages at the staging root, side by side.
 const LIB_FILES = [
   {name: 'playbash-wrap.py', path: PTY_WRAPPER, executable: true},
   {name: 'playbash.sh', path: HELPER_LIB, executable: false},
@@ -48,8 +37,7 @@ const RESERVED_DIR_NAMES = new Set(LIB_FILES.map(f => f.name));
 
 // --- ssh helpers ---
 
-// Run a command on a remote host via ssh with BatchMode=yes. Resolves
-// {code, stdout, stderr}. Options:
+// Run a command on a host. Resolves {code, stdout, stderr}. Options:
 //   head   — Buffer or string for stdin, before `input`
 //   input  — stream stages that end in the command's stdin
 //   output — stream stages its stdout goes to; `stdout` is then empty
@@ -129,30 +117,7 @@ export function failureText({code, stderr}) {
   return (lines.length > 10 ? [...lines.slice(0, 9), '…'] : lines).join('\n');
 }
 
-function fileSha(content) {
-  return createHash('sha256').update(content).digest('hex');
-}
-
-// SHA-256 of the local wrapper, memoized for the process lifetime.
-let _sha = null;
-function wrapperSha() {
-  if (_sha) return _sha;
-  _sha = fileSha(readFileSync(PTY_WRAPPER));
-  return _sha;
-}
-
-function loadCache(hostName) {
-  try {
-    return JSON.parse(readFileSync(join(CACHE_DIR, `${hostName}.json`), 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function saveCache(hostName, entry) {
-  mkdirSync(CACHE_DIR, {recursive: true});
-  writeFileSync(join(CACHE_DIR, `${hostName}.json`), JSON.stringify(entry) + '\n');
-}
+const fileSha = content => createHash('sha256').update(content).digest('hex');
 
 // The remote command that writes its stdin to STAGING_DIR/<qName>, a name
 // already shell-quoted. Through a temporary file and a rename, so a run that
@@ -168,25 +133,15 @@ function receiveCommand(qName, compress, executable) {
   return `mkdir -p ${STAGING_DIR} && { ${steps.join(' && ')}; } || { rm -f ${tmp}; exit 1; }`;
 }
 
-// Push the local wrapper to the remote staging directory. Throws on failure.
-async function stageWrapper(address, hostName) {
-  const content = readFileSync(PTY_WRAPPER);
-  const compress = await hostHasZstd(address, hostName);
+// Upload one file, {name, content, executable}, to the staging folder.
+async function upload(address, hostName, compress, {name, content, executable}) {
   const head = compress ? await compressBuffer(content) : content;
-  const r = await sshRun(address, receiveCommand('playbash-wrap.py', compress, true), {head});
-  if (r.code !== 0) throw new Error(`failed to stage wrapper on ${hostName}: ${failureText(r)}`);
+  const r = await sshRun(address, receiveCommand(shellQuote(name), compress, executable), {head});
+  if (r.code !== 0) throw new Error(`failed to stage ${name} on ${hostName}: ${failureText(r)}`);
 }
 
-// Probe the remote staging dir for existing files and their SHA-256 hashes.
-// Returns a Map<filename, {sha, executable}>. Uses a Python one-liner (Python 3.3+
-// is already a hard requirement for the PTY wrapper).
-//
-// Takes plain filenames (not full paths) so this function owns the
-// STAGING_DIR-prefix construction and the shell-quoting of the untrusted
-// basename component. Library files (playbash-wrap.py, playbash.sh) and
-// validated playbook names are safe; single-file custom playbooks upstream
-// come from pathBasename of operator input and may contain spaces or
-// metacharacters — shellQuote handles them.
+// The staged copies of `fileNames`, as a Map of name → {sha, executable}. In
+// Python, which every host has for the wrapper.
 async function probeRemoteShas(address, fileNames) {
   const pyScript = [
     'import hashlib,os,sys',
@@ -206,11 +161,8 @@ async function probeRemoteShas(address, fileNames) {
   return shas;
 }
 
-// Probe + upload a list of files into STAGING_DIR. Each file is `{name,
-// content, sha, executable}`. One SSH round trip hashes the existing remote
-// copies; only mismatched or missing files are re-uploaded (parallel
-// `cat | ssh` calls, one per file). No local cache — the remote is the
-// source of truth, so deleted or corrupted files are re-uploaded next run.
+// Upload those of `files`, {name, content, sha, executable}, that the host
+// lacks or has in another version.
 async function uploadStagedFiles(address, hostName, files) {
   const remoteShas = await probeRemoteShas(
     address,
@@ -221,42 +173,18 @@ async function uploadStagedFiles(address, hostName, files) {
     return there?.sha !== f.sha || (f.executable && !there.executable);
   });
   if (needed.length === 0) return;
-
-  // Decide compression once per batch. `hostHasZstd` reads the per-host
-  // cache (or probes once + writes), so parallel uploads below share the
-  // same answer without racing on the probe.
   const compress = await hostHasZstd(address, hostName);
-
-  const stageOne = async ({name, content, executable}) => {
-    // `name` may be pathBasename(customLocalPath) for single-file custom
-    // playbooks and can contain spaces/quotes/metacharacters — quote it.
-    const head = compress ? await compressBuffer(content) : content;
-    return sshRun(address, receiveCommand(shellQuote(name), compress, executable), {head});
-  };
-  const results = await Promise.all(needed.map(stageOne));
-  for (let i = 0; i < results.length; i++) {
-    if (results[i].code !== 0) {
-      throw new Error(
-        `failed to stage ${needed[i].name} on ${hostName}: ${failureText(results[i])}`
-      );
-    }
-  }
+  await Promise.all(needed.map(f => upload(address, hostName, compress, f)));
 }
 
-// The file descriptors for LIB_FILES' upload, shared across every staged
-// playbook on the host.
-function libFileDescriptors() {
-  return LIB_FILES.map(({name, path, executable}) => {
+const libFileDescriptors = () =>
+  LIB_FILES.map(({name, path, executable}) => {
     const content = readFileSync(path);
     return {name, content, sha: fileSha(content), executable};
   });
-}
 
-// Ensure the staging dir on the remote has up-to-date copies of the wrapper,
-// helper library, and a single-file playbook script. `customLocalPath`
-// overrides the default playbook location for custom scripts (paths
-// containing /). Returns the remote filename used in the staging dir so the
-// caller can construct the full remote path.
+// Stage a playbook file beside the wrapper and the helpers: this machine's copy
+// of `playbookName`, or the file at `customLocalPath`. Returns its name there.
 export async function stagePlaybookFiles(address, hostName, playbookName, customLocalPath) {
   if (customLocalPath && !existsSync(customLocalPath)) {
     throw new Error(`playbook not found locally: ${customLocalPath}`);
@@ -273,18 +201,8 @@ export async function stagePlaybookFiles(address, hostName, playbookName, custom
   return remoteName;
 }
 
-// Stage a directory tree as a playbook bundle. The directory must contain
-// an executable main.sh entry point — the caller is responsible for
-// validation (the runner's validateCustomPlaybookPath helper does this).
-//
-// The whole tree is tar'd and extracted into ~/.cache/playbash-staging/<dir>/
-// (rm -rf'd first so stale files from a previous push don't linger). The
-// wrapper + helper library are staged as siblings at the staging root, so
-// the playbook can source $PLAYBASH_LIBS/playbash.sh unchanged. Helpers
-// inside the directory are reachable via $(dirname "$0") from main.sh.
-//
-// Returns the remote entry path relative to STAGING_DIR (e.g. "mydir/main.sh")
-// — same shape as stagePlaybookFiles, so the runner treats both uniformly.
+// Stage a folder as a playbook, its whole tree each time. Returns its entry
+// point's path in the staging folder. The caller checked that it has a main.sh.
 export async function stagePlaybookDir(address, hostName, localDir) {
   const dirName = pathBasename(localDir.replace(/\/+$/, ''));
   if (!dirName || !SAFE_DIR_NAME_RE.test(dirName)) {
@@ -296,17 +214,10 @@ export async function stagePlaybookDir(address, hostName, localDir) {
 
   await stageLibs(address, hostName);
 
-  // Tar the directory contents (the . at the end captures dotfiles too) and
-  // upload + extract in one ssh call. Wipe any previous stage of the same
-  // dir so stale files from a previous push don't linger. Pipe through zstd
-  // when both ends support it — typical playbook trees are shell scripts, so
-  // compression cuts bytes 3-5× at a CPU cost smaller than LAN transfer time.
   const compress = await hostHasZstd(address, hostName);
-
   const remoteDir = `${STAGING_DIR}/${dirName}`;
   const extractCmd = compress ? `zstd -d | tar xf - -C ${remoteDir}` : `tar xf - -C ${remoteDir}`;
-  const cmd =
-    `mkdir -p ${STAGING_DIR} && rm -rf ${remoteDir} && ` + `mkdir -p ${remoteDir} && ${extractCmd}`;
+  const cmd = `rm -rf ${remoteDir} && mkdir -p ${remoteDir} && ${extractCmd}`;
   const r = await sshRun(address, cmd, {
     input: [tarFolder(localDir), ...(compress ? [createZstdCompress()] : [])]
   });
@@ -363,18 +274,13 @@ export const untarInto = localDir => async source => {
 
 const compressBuffer = promisify(zstdCompress);
 
-// --- public API ---
+// --- the wrapper and the helpers ---
 
-// Ensure the wrapper and the helper library at the staging root match the
-// package's copies (probe + conditional upload). Throws on failure.
 export function stageLibs(address, hostName) {
   return uploadStagedFiles(address, hostName, libFileDescriptors());
 }
 
-// Copy the wrapper and the helper library into this machine's staging folder
-// for an @self run, as a run stages them on a remote host, so a hand run
-// finds the helper at its default path here too. Through a temporary file
-// and a rename, as receiveCommand. Returns the folder.
+// The same in this machine's staging folder, for @self. Returns the folder.
 export function stageLocalLibs() {
   mkdirSync(STAGING_DIR_LOCAL, {recursive: true});
   for (const {name, content, executable} of libFileDescriptors()) {
@@ -391,17 +297,15 @@ export function stageLocalLibs() {
   return STAGING_DIR_LOCAL;
 }
 
-// Ensure the Python PTY wrapper is staged at STAGING_DIR on the remote, for
-// `exec`, which needs no helper. Cached by wrapper SHA-256 so repeat runs
-// cost zero ssh calls; `force` uploads past the cache, for a host whose
-// copy is gone. Returns the remote wrapper path.
+const stagedWrappers = hostCache('staging');
+
+// Stage the wrapper alone, for `exec`, unless the record says the host has it.
+// `force` is for a host that has lost it.
 export async function ensureWrapper(address, hostName, {force = false} = {}) {
-  const sha = wrapperSha();
-  const cached = loadCache(hostName);
-  if (!force && cached && cached.wrapperSha === sha && cached.remotePath === WRAPPER_STAGED) {
-    return WRAPPER_STAGED;
-  }
-  await stageWrapper(address, hostName);
-  saveCache(hostName, {wrapperSha: sha, remotePath: WRAPPER_STAGED});
-  return WRAPPER_STAGED;
+  const content = readFileSync(PTY_WRAPPER);
+  const wrapperSha = fileSha(content);
+  if (!force && stagedWrappers.load(hostName)?.wrapperSha === wrapperSha) return;
+  const compress = await hostHasZstd(address, hostName);
+  await upload(address, hostName, compress, {name: 'playbash-wrap.py', content, executable: true});
+  stagedWrappers.save(hostName, {wrapperSha});
 }

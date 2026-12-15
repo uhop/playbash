@@ -60,25 +60,34 @@ export class Rectangle {
 
 // --- HostSlot + StatusBoard (multi-host fan-out live view) ---
 
-// One host's slot in the StatusBoard. Each holds its own ring buffer
-// (committed lines + in-progress current) so when focus shifts to it the
-// rectangle can show its recent state without backfill from the log.
+const SUMMARY_KEYS = [
+  'statusWord',
+  'label',
+  'isOffline',
+  'events',
+  'logPath',
+  'elapsedMs',
+  'tail',
+  'message'
+];
+
+// One host on the board. Each keeps its own last lines, to show when the focus
+// moves to it.
 export class HostSlot {
-  constructor(name, address, rectHeight) {
+  constructor(name, rectHeight) {
     this.name = name;
-    this.address = address;
     this.state = 'pending'; // pending | running | ok | failed
     this.startedAt = 0;
-    this.finishedAt = 0;
     this.lastActivityAt = 0;
     this.lines = new LastLines(rectHeight);
-    this.statusWord = ''; // 'exit N', 'signal X', or offline reason
-    this.label = null; // '(pushed)' when the host had no installed copy
-    this.isOffline = false; // true when skipped due to preflight probe
+    // Set by hostFinished.
+    this.statusWord = '';
+    this.label = null; // '(pushed)' when the host had no copy of its own
+    this.isOffline = false;
     this.events = [];
     this.logPath = '';
     this.elapsedMs = 0;
-    this.tail = []; // last few non-blank output lines (failure context)
+    this.tail = []; // a failed run's last lines
     this.message = ''; // what a transfer says under its status line
   }
 
@@ -88,19 +97,11 @@ export class HostSlot {
   }
 }
 
-// StatusBoard: in-place renderer for the multi-host fan-out view.
-// Layout (top-down):
+// Draws in place, from the top: a header, a row for a short notice (Ctrl-C),
+// the finished hosts, the running ones, and the focused host's last lines.
 //
-//   running daily on N hosts
-//
-//   <finished hosts, descending host name>
-//   <running hosts, descending host name>
-//     ▶ <focused running host>
-//     <focused host's rect lines>
-//
-// Focus is the most-recently-active running host, sticky with a 500ms
-// idle threshold to avoid thrashing when two hosts produce simultaneously.
-// The blank row under the header carries a transient notice (Ctrl-C).
+// The focus is on the running host that printed last, and stays until it has
+// been quiet for 500 ms, so two busy hosts don't take it in turns.
 export class StatusBoard {
   constructor(slots, {playbook, rectHeight}) {
     this.slots = slots; // input order, never reordered
@@ -115,25 +116,19 @@ export class StatusBoard {
     this.pinUntil = 0;
     this.notice = '';
     this.noticeUntil = 0;
-    // We reserve `slots.length + 1 (header) + 1 (blank) + rectHeight`
-    // rows up front. Number stays fixed for the whole run; we just
-    // re-render the same rows in place.
     this.totalRows = 1 + 1 + slots.length + (this.rectHeight > 0 ? 1 + this.rectHeight : 0);
     this.elapsedTimer = null;
   }
 
   start() {
     if (!this.active) {
-      // Non-tty: just print the header once and let chunks fall on the floor.
       show(this.headerLine + '\n\n');
       return;
     }
-    // Reserve total rows. Cursor ends one line below the reserved area,
-    // which is our anchor.
+    // The cursor rests on the row under the board.
     show('\n'.repeat(this.totalRows));
     this.draw();
-    // Re-render once a second so elapsed times advance even when no
-    // chunks arrive.
+    // The times go on while nothing arrives.
     this.elapsedTimer = setInterval(() => this.draw(), 1000);
   }
 
@@ -149,8 +144,6 @@ export class StatusBoard {
   hostChunk(name, chunk) {
     const slot = this.byName.get(name);
     slot.feed(chunk);
-    // Sticky focus: shift only if the current focus host has been idle
-    // for more than 500ms.
     if (this.focusName !== name && !this.focusPinned()) {
       const focus = this.byName.get(this.focusName);
       const focusIdle =
@@ -197,17 +190,7 @@ export class StatusBoard {
   hostFinished(name, summary) {
     const slot = this.byName.get(name);
     slot.state = summary.ok ? 'ok' : 'failed';
-    slot.finishedAt = Date.now();
-    slot.statusWord = summary.statusWord;
-    slot.label = summary.label ?? null;
-    if (summary.isOffline) slot.isOffline = true;
-    slot.events = summary.events;
-    slot.logPath = summary.logPath;
-    slot.elapsedMs = summary.elapsedMs;
-    slot.tail = summary.tail || [];
-    slot.message = summary.message || '';
-    // If focused host just finished, pass focus to whichever running
-    // host has been most recently active.
+    for (const key of SUMMARY_KEYS) slot[key] = summary[key] ?? slot[key];
     if (this.focusName === name) {
       const running = this.slots.filter(s => s.state === 'running');
       if (running.length > 0) {
@@ -235,7 +218,6 @@ export class StatusBoard {
     return [...finished, ...running];
   }
 
-  // Format one slot row (no leading spaces; aligned host name).
   slotRow(slot, isFocus) {
     let glyph;
     if (slot.state === 'ok') {
@@ -269,22 +251,17 @@ export class StatusBoard {
   draw() {
     if (!this.active) return;
     const sorted = this.sortedSlots();
-    let out = `\x1b[${this.totalRows}A`; // up to top of reserved area
-    // Header line.
+    let out = `\x1b[${this.totalRows}A`;
     out += `\r\x1b[2K${this.headerLine}\n`;
-    // Blank separator, or the notice while it lasts.
     const notice =
       Date.now() < this.noticeUntil
         ? truncateToWidth(`${COLOR.magenta}${this.notice}${COLOR.reset}`, display.columns || 80)
         : '';
     out += '\r\x1b[2K' + notice + '\n';
-    // Slot rows.
     for (const slot of sorted) {
       const isFocus = slot.name === this.focusName;
       out += '\r\x1b[2K' + this.slotRow(slot, isFocus) + '\n';
     }
-    // Separator + focused rectangle (1 + rectHeight rows). The focused
-    // slot's ring buffer fills the area; non-focused or no-focus shows blanks.
     if (this.rectHeight > 0) {
       out +=
         '\r\x1b[2K' +
@@ -317,8 +294,7 @@ export class StatusBoard {
       this.elapsedTimer = null;
     }
     if (!this.active) return;
-    // Erase the reserved area and park the cursor at its top, so the
-    // post-run summary prints exactly where the board was.
+    // The summary prints where the board was.
     let out = `\x1b[${this.totalRows}A`;
     for (let i = 0; i < this.totalRows; i++) out += '\r\x1b[2K\n';
     out += `\x1b[${this.totalRows}A`;

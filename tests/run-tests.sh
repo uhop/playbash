@@ -187,7 +187,7 @@ transfer() {
   node --input-type=module -e "
     import {cmdGet, cmdPut} from '$src/transfer.js';
     const validated = {targets: [{name: 'me', address: 'localhost', isSelf: true}],
-      offlineNames: new Set(), offlineReasons: new Map(), parallelLimit: 1};
+      offline: new Map(), parallelLimit: 1};
     $1
   " 2>|"$work/stderr"
 }
@@ -494,12 +494,8 @@ check 'and the playbook goes on' test "$(steps)" = one,two,three
 check 'both are counted' event 'section failures: one, two'
 
 wrapper="$libs/playbash-wrap.py"
-check 'without a request the wrapper announces only its pid' \
+check 'the wrapper announces its pid' \
   matches "$(python3 -u "$wrapper" true 2>&1 | head -1)" '^__playbash_wrap_pid [0-9]+$'
-check 'asked for int it names the feature' \
-  matches "$(PLAYBASH_WRAP_FEATURES='int other' python3 -u "$wrapper" true 2>&1 | head -1)" '^__playbash_wrap_pid [0-9]+ int$'
-check 'and the playbook does not see the request' \
-  matches "$(PLAYBASH_WRAP_FEATURES=int python3 -u "$wrapper" sh -c 'echo "[${PLAYBASH_WRAP_FEATURES-unset}]"' 2>&1)" '\[unset\]'
 repo="$work/repo"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 git init -q "$repo"
@@ -512,7 +508,7 @@ check 'every program run there is told not to page' \
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 command rm -f "$work/steps.log" "$work/report.jsonl"
 PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" PLAYBASH_HOST=h \
-  PLAYBASH_REPORT="$work/report.jsonl" PLAYBASH_WRAP_FEATURES=int \
+  PLAYBASH_REPORT="$work/report.jsonl" \
   python3 -c "$own_group" python3 -u "$wrapper" "$work/pb/playbash-ctrlc" >|"$work/wrap.out" 2>&1 &
 wrap_pid=$!
 rc=0
@@ -521,14 +517,14 @@ wait "$wrap_pid" || rc=$?
 check 'SIGUSR1 to the wrapper interrupts the running section' test "$rc" = 1
 check 'the playbook reports it' event '"msg":"interrupted","kind":"section","target":"one"'
 check 'and goes on' test "$(steps)" = one,two,three
-check 'the pid line came first' test "$(head -1 "$work/wrap.out")" = "__playbash_wrap_pid $wrap_pid int"
+check 'the pid line came first' test "$(head -1 "$work/wrap.out")" = "__playbash_wrap_pid $wrap_pid"
 
 focus() {
   node --input-type=module -e "
     import {HostSlot, StatusBoard} from '$src/render.js';
     let now = 1000;
     Date.now = () => now;
-    const board = new StatusBoard(['a', 'b'].map(n => new HostSlot(n, n, 5)), {playbook: 'p', rectHeight: 5});
+    const board = new StatusBoard(['a', 'b'].map(n => new HostSlot(n, 5)), {playbook: 'p', rectHeight: 5});
     board.hostStarted('a');
     board.hostStarted('b');
     now = 2000;
@@ -976,8 +972,8 @@ export TRIES="$work/tries" REFUSAL='Sorry, try again.'
 sudo_run() {
   command rm -f "$TRIES"
   time_limit node --input-type=module -e "
-    import {runLocally} from '$src/runner.js';
-    await runLocally({playbook: '$1', hostName: 'me', sudoPassword: '$2'});
+    import {runSingle} from '$src/runner.js';
+    await runSingle({playbook: '$1', sudoPassword: '$2'}, {name: 'me', isSelf: true}, {});
   " 2>|"$work/stderr"
 }
 tries() { wc -l <"$TRIES" | tr -d ' '; }

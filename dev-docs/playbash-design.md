@@ -34,9 +34,10 @@ Companion docs:
   `~/.cache/playbash-staging/` and spawns on the remote host to allocate a PTY for the playbook and
   propagate signals back to the bash subtree on disconnect. Replaces the original `script(1)`
   approach (see [PTY allocation](#pty-allocation) below).
-- **Transport**: plain `ssh` / `rsync` / `sftp`. Connection multiplexing is delegated entirely to
-  the user's existing `~/.ssh/config` (`ControlMaster auto`, `ControlPath ~/.ssh/sockets/%r@%h-%p`,
-  `ControlPersist 5m`). See [Connection management](#connection-management) below.
+- **Transport**: plain `ssh`, with `tar` for folders. Connection multiplexing is delegated entirely
+  to the user's existing `~/.ssh/config` (`ControlMaster auto`,
+  `ControlPath ~/.ssh/sockets/%r@%h-%p`, `ControlPersist 5m`). See
+  [Connection management](#connection-management) below.
 
 ## CLI surface
 
@@ -229,9 +230,9 @@ name; the cost of building it speculatively is documenting and testing a feature
 
 ## Connection management
 
-Playbash does not manage ssh control sockets at all. It just shells out to `ssh`, `rsync`, and
-`sftp`. The user's existing `~/.ssh/config` already enables multiplexing globally, so the first call
-opens a master under `~/.ssh/sockets/`, subsequent calls reuse it, and `ControlPersist` cleans up.
+Playbash does not manage ssh control sockets at all. It just shells out to `ssh`. The user's
+existing `~/.ssh/config` already enables multiplexing globally, so the first call opens a master
+under `~/.ssh/sockets/`, subsequent calls reuse it, and `ControlPersist` cleans up.
 
 Consequences:
 
@@ -292,14 +293,11 @@ SIGHUP. A single Ctrl+C at a live display interrupts one host's current section 
    os.write(1, f"__playbash_wrap_pid {os.getpid()}\n".encode())
    ```
 
-   The runner's `runHost` chunk handler buffers the head of the per-host stdout stream until either
-   a newline arrives or 256 bytes pile up, then matches against
-   `^__playbash_wrap_pid (\d+)((?: [a-z]+)*)$`, the PID followed by any features the runner asked
-   for (see [Interrupt one host's section](#interrupt-one-hosts-section)). On match: the PID is
-   stored in a `WRAPPERS` map keyed by the local ssh child's PID; the matched line is stripped from
-   the stream so it never appears in the rectangle, log, tail buffer, or stuck detector. On no-match
-   (256 bytes without a recognizable preamble — i.e. a host running an older wrapper): the bytes are
-   forwarded as-is and that host's run continues without a known remote PID. Backward-compatible.
+   The runner's `runHost` holds the head of a host's stdout until the first newline and matches that
+   line against `FIRST_LINE_RE`. On a match, the PID goes into the `WRAPPERS` map, keyed by the
+   local child's PID, and the line is dropped, so it never shows in the rectangle, the log, the
+   tail, or the prompt watch. Anything else is output: a host's shell can print a line before the
+   wrapper starts.
 
    On signal cleanup, the runner does both:
    - `process.kill(-child.pid, 'SIGTERM')` for every local ssh client (existing behavior),
@@ -309,7 +307,7 @@ SIGHUP. A single Ctrl+C at a live display interrupts one host's current section 
      kill _also_ multiplexes over the stuck master — the master happily accepts new channels, it's
      just the existing ones that are stranded.
 
-   `runHostSingle` and `runFanout` both check a `cleaningUp` flag before their normal `process.exit`
+   `runSingle` and `endFanout` both check a `cleaningUp` flag before their normal `process.exit`
    calls, so a signal-handler cleanup in flight isn't truncated by the runner's own normal-exit
    path.
 
@@ -337,15 +335,11 @@ limits:
   local `sh` for `@self`, as it does to kill a wrapper, and the wrapper turns SIGUSR1 into a SIGINT
   for the playbook's process group. When that ssh fails, the notice says the interrupt did not reach
   the host.
-- **Negotiation.** SIGUSR1's default action ends a process, so a wrapper without the handler would
-  exit without cleaning up. The runner sets `PLAYBASH_WRAP_FEATURES=int`, and a wrapper that has the
-  handler appends ` int` to its PID line and removes the variable from the playbook's environment. A
-  wrapper without it sends the bare line, and a single press stops that host as a whole with the
-  status `interrupted`, the way a stuck host is stopped. A runner older than 3.8.0 asks for nothing
-  and gets the bare line. Until 4.0.0 the first run after an update met old wrappers on every
-  managed host, because the running wrapper predated the `chezmoi update` that replaced its file;
-  since then a run stages its own wrapper before it starts, and only an `exec`, whose staging trusts
-  this machine's cache, can meet an older one another machine's playbash staged.
+- **No negotiation.** SIGUSR1's default action ends a process, so the wrapper installs its handler
+  before it says its PID. Until 4.1.0 the two sides negotiated the feature
+  (`PLAYBASH_WRAP_FEATURES`), for hosts whose wrapper was older than the runner. A run stages its
+  own wrapper, so that can't happen. An `exec` trusts this machine's record of the host, and can
+  meet a wrapper that another machine's playbash staged; all published versions handle SIGUSR1.
 - **The playbook side.** `playbash.sh` traps SIGINT in the playbook's shell. A section's subshell
   resets the trap and dies with exit 130, which `playbash_section` reports as `interrupted`. The
   shell runs the trap after the subshell exits and goes on to the next section. Run directly, two
@@ -414,7 +408,7 @@ For each `(playbook, host)`:
 4. **Capture output.** Runner reads ssh's stdout (which carries the PTY-multiplexed stream from the
    wrapper), keeps a rolling buffer of the last N lines (default 5), renders them as a fixed-height
    rectangle with ANSI cursor controls. The full uncut byte stream is also tee'd to
-   `~/.cache/playbash/runs/<timestamp>-<host>-<playbook>.log` on the local side.
+   `~/.cache/playbash/runs/<host>/<playbook>/<timestamp>.log` on the local side.
 5. **Watch for stdin waits.** See [Interactive input detection](#interactive-input-detection) below.
 6. **Collect sidecar.** When the playbook exits, fetch `$PLAYBASH_REPORT` via a follow-up
    `ssh "$host" -- cat $reportPath; rm -f $reportPath`. Parse it.
@@ -485,10 +479,9 @@ entry point and its sibling files into one self-contained artifact.
   that depends on scripts installed on the host (`upd`, `cln`, `dcms`) is no different from a
   single-file playbook with the same dependency.
 
-The runner code is unified: `runRemote` and `runFanout` each call `validateCustomPlaybookPath` once
-and dispatch to `stagePlaybookDir` or `stagePlaybookFiles` based on the result.
-`buildPlaybookCommand` is shape-agnostic — it just receives the absolute remote path of the entry
-point.
+`bin/playbash` checks a path with no `{host}` before anything runs. `prepareRemoteJob` checks each
+host's own path and stages it, with `stagePlaybookDir` or `stagePlaybookFiles`, and `commandLine`
+gets the entry point's path on the host either way.
 
 ### Interactive input detection
 
@@ -579,7 +572,6 @@ Required fields:
 
 | field   | type   | meaning                                   |
 | ------- | ------ | ----------------------------------------- |
-| `ts`    | string | ISO-8601 timestamp, set by helper         |
 | `level` | string | one of: `info`, `warn`, `action`, `error` |
 | `msg`   | string | human-readable message                    |
 
@@ -590,7 +582,6 @@ Optional fields:
 | `kind`   | string | required for `action`; e.g. `reboot`, `restart-service`, `manual-step` |
 |          |        | the helper's own: `section`, a failed one; `summary`, a list of them   |
 | `target` | string | what the event is about (service name, file path, package, ...)        |
-| `data`   | object | free-form structured payload (e.g. `{"packages": 12}`)                 |
 | `step`   | string | playbook-defined step label, for grouping in the summary               |
 
 ### Levels
@@ -731,14 +722,12 @@ report_warn   "disk usage above 80%" --target /var
 report_action restart-service "nginx config changed" --target nginx
 ```
 
-Each `report_*` helper does two things: prints the colored, human-readable message via
-`options.bash` (the historical behavior), AND appends a JSON-lines event to `$PLAYBASH_REPORT` when
-set. The maintenance helper has its own inlined JSON writer; it does **not** depend on
-`playbash.sh`. Maintenance scripts and the playbash runner are conceptually separate; we don't want
-a transitive dependency from `upd`/`cln` onto the playbash helper library.
+Each `report_*` helper prints the colored, human-readable message through `options.bash`, and, when
+`$PLAYBASH_REPORT` is set, reports the matching event through `playbash.sh`.
 
 Helpers must never fail the playbook — they swallow their own errors and write to `stderr` if the
-report file is unwritable. Each helper writes one line with a `flock` for safety.
+report file is unwritable. Nothing locks the file: a playbook runs its sections one after another,
+and one that reports from a background job has to serialize that itself.
 
 ### Aggregation in the summary
 
@@ -814,7 +803,7 @@ playbook is in the command because an `exec` writes its log beside the others of
   escapes. The full uncut stream still goes to the log file.
 - On exit, clears the rectangle and prints the final status line.
 - Always also writes the full uncut stream to
-  `~/.cache/playbash/runs/<timestamp>-<host>-<playbook>.log`. Use `playbash log [path]` to view a
+  `~/.cache/playbash/runs/<host>/<playbook>/<timestamp>.log`. Use `playbash log [path]` to view a
   log safely (sanitized) — direct `cat` of a log file may inject control characters into the user's
   terminal.
 
@@ -889,39 +878,7 @@ so injection is not a concern.
 
 ## Repository layout
 
-```
-bin/
-  playbash                  # Node CLI entrypoint: argument parsing and dispatch
-src/
-  output.js                 # what a run prints: the stream, COLOR, sanitizer, Lines
-  render.js                 # Rectangle, HostSlot, StatusBoard
-  inventory.js              # load, resolve, self detection, target filtering
-  sidecar.js                # JSON-lines parser, per-host + cross-host aggregation
-  staging.js                # staging the wrapper, helper, and pushed playbooks; BatchMode ssh
-  runner.js                 # execution pipeline: spawn, tee, sidecar, fan-out
-  transfer.js               # put/get file transfer (ssh; a local sh for @self)
-  commands.js               # list, hosts, log, __complete-targets/-playbooks, --bash-completion
-  doctor.js                 # `playbash doctor` env + per-host diagnostic
-  errors.js                 # die() — exit with a user-facing error message
-  paths.js                  # shared path constants (LOG_DIR, PLAYBOOK_DIR, etc.)
-  playbooks.js              # a name's playbook here: the user's, else the bundled example
-  shell-escape.js           # shellQuote / shellQuotePath for remote command lines
-  subprocess.js             # run(): short-lived subprocess helper (doctor, probes)
-  ssh-config.js             # parseHostNames(): walk ~/.ssh/config + Includes
-  completion.bash           # bash completion script (read by --bash-completion)
-remote/
-  playbash.sh               # helper API a playbook sources on its host
-  playbash-pkg.sh           # package-manager steps: upgrade, clean, reboot check
-  playbash-wrap.py          # Python PTY wrapper a run starts on its host
-examples/
-  clean                     # every manager's clean step, each in its own section
-  daily                     # every manager's upgrade, then the reboot check
-  hello                     # sample playbook; a name falls back to the examples
-  sample                    # sample playbook
-  weekly                    # daily's upgrades, then a report of firmware updates
-tests/
-  run-tests.sh              # the suite (`npm test`)
-```
+For the files and what each one holds, see [ARCHITECTURE.md](../ARCHITECTURE.md#project-layout).
 
 Notes:
 
@@ -931,10 +888,6 @@ Notes:
   host's `~/.cache/playbash-staging/`.
 - There is no `connection.js` because connection lifecycle is delegated to `~/.ssh/config` (see
   [Connection management](#connection-management)).
-- `cmdList` filters out `.js` files defensively, in case future helpers land in `bin/`.
-- Dependency graph: entry → runner, commands, transfer, inventory, output, doctor; runner → output,
-  render, inventory, sidecar, staging; staging ↔ runner (cyclic — `registerChild` accessed at call
-  time only, safe in ESM). No other cycles.
 - All ssh invocations pass `-o BatchMode=yes`. Passwordless auth (key agent or pre-configured
   public-key) is a hard requirement — same as ansible / pyinfra / fabric. Auth failures are fast and
   deterministic.
@@ -1067,9 +1020,6 @@ release notes page, name each version.
 **Last version in the dotfiles:** `3.9.2` — `push` to `@self`, and `run` or `debug` with a path, run
 the path on this machine (§ Primary mode).
 
-**Not tracked in `--version`:** the staging cache format, the sidecar protocol version, the PTY
-wrapper's own version. Those are separate concerns with their own evolution — the sidecar is a
-newline-delimited JSON stream where consumers ignore unknown event fields; the wrapper announces its
-PID and, when asked, its features in the `__playbash_wrap_pid` preamble (a missing preamble or
-feature means an older wrapper, and the runner falls back). Bundling all of that into the CLI
-version would conflate independent compat stories.
+**Not tracked in `--version`:** the record of staged wrappers and the events' format. They change on
+their own: a run stages the wrapper and the helper that match its runner, and the runner ignores
+event fields it doesn't know.
