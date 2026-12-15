@@ -130,6 +130,8 @@ unattended updates.
 
 ## Release notes
 
+- 4.2.0 _Fixed the `--sudo` password showing in the output and the log. `daily` on a Mac goes on
+  past a macOS update, and a failed section shows its last lines._
 - 4.1.0 _Fixed `get` emptying a local file when the host doesn't have that file. Section headings,
   and plain, complete output in a file or a pipe. Breaking: the summary moved to standard output._
 - 4.0.0 _First release as a package of its own: installs from npm, ships `daily`, `weekly`, and
