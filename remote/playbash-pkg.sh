@@ -94,17 +94,106 @@ playbash_pkg_upgrade() {
   esac
 }
 
-# softwareupdate reports a restart in its output, and installs without one.
-_playbash_pkg_softwareupdate() {
-  local out rc=0
-  out=$(mktemp "${TMPDIR:-/tmp}/playbash-softwareupdate.XXXXXX") || return
-  # before the pipe, where stdout is still the terminal
-  _playbash_show softwareupdate -i -a
-  softwareupdate -i -a 2>&1 | tee "$out" || rc=$?
-  if grep -qiE '(restart|reboot) (required|recommended|needed)' "$out"; then
-    playbash_reboot "a macOS update waits for a restart"
+# The updates in a `softwareupdate -l` list on stdin, one per line:
+# restart or install, the label, and the title, separated by tabs.
+_playbash_pkg_macos_list() {
+  awk '
+    /^[*-] Label: / { label = substr($0, 10) }
+    /^[ \t]*Title: / && label != "" {
+      title = $0
+      sub(/^[ \t]*Title: /, "", title)
+      sub(/, Version: .*/, "", title)
+      print ($0 ~ /, Action: (restart|shut down)/ ? "restart" : "install") "\t" label "\t" title
+      label = ""
+    }'
+}
+
+# An update that restarts the Mac needs its owner's password to install, so
+# the step downloads it in the background and reports that it waits. Each
+# one's download is tried once; of several, the person picks which to install.
+#
+# The download gets an empty password, since a prompt would stop it. macOS
+# 27.2.1 checks it only after the download, which Apple doesn't document, so
+# the output decides: progress is a download that began, and an end without
+# it is one that was refused.
+_playbash_pkg_macos_wait() { # LABEL TITLE
+  local state=$HOME/.cache/playbash/macos-download tried='' pid='' seconds=60
+  local log=$state.log
+  if [ -e "$state" ]; then IFS=$'\t' read -r tried pid <"$state" || true; fi
+  if [ "$tried" != "$1" ]; then
+    local args
+    args=(-d "$1" --user "$(id -un)" --stdinpass)
+    _playbash_show softwareupdate "${args[@]}"
+    mkdir -p "${state%/*}"
+    # a process group of its own: the wrapper stops the playbook's at its end
+    set -m
+    (trap '' HUP; exec softwareupdate "${args[@]}") </dev/null >|"$log" 2>&1 &
+    pid=$!
+    set +m
+    printf '%s\t%s\n' "$1" "$pid" >|"$state"
+    until grep -q '^Downloading: ' <<<"$(tr '\r' '\n' <"$log")"; do
+      kill -0 "$pid" 2>/dev/null || break
+      if [ "$seconds" -eq 0 ]; then
+        playbash_action download "$2 was asked to download, with no progress yet"
+        return 0
+      fi
+      sleep 1
+      seconds=$((seconds - 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      playbash_action download "$2 started downloading in the background"
+      return 0
+    fi
   fi
-  rm -f "$out"
+  case $(ps -p "$pid" -o args= 2>/dev/null) in
+    *softwareupdate*)
+      playbash_action download "$2 is still downloading"
+      return 0
+      ;;
+  esac
+  _playbash_pkg_macos_outcome "$log" "$2"
+  playbash_reboot "$2 waits to be installed"
+}
+
+# Warns once about a download that did not finish. A password rejected after
+# the whole download is the empty one, and leaves the download in place.
+_playbash_pkg_macos_outcome() { # LOG TITLE
+  local lines percent reason
+  if [ ! -e "$1" ]; then return 0; fi
+  lines=$(tr '\r' '\n' <"$1")
+  rm -f "$1"
+  if grep -qE '^Downloaded|^Downloading: 100' <<<"$lines"; then return 0; fi
+  percent=$(sed -n 's/^Downloading: *//p' <<<"$lines" | tail -1)
+  # to a file, its errors come before its first lines
+  reason=$(sed -e '/^Downloading/d' -e '/^Software Update Tool$/d' -e '/^Finding available software$/d' \
+    -e '/^[[:space:]]*$/d' <<<"$lines" | tail -1)
+  case $reason in *'Password rejected'*) reason='password rejected' ;; esac
+  if [ -n "$percent" ]; then percent="stopped downloading at $percent"; fi
+  playbash_warn "$2 ${percent:-did not start downloading}${reason:+: ${reason:0:120}}"
+}
+
+_playbash_pkg_softwareupdate() {
+  local out kind label title rc=0
+  local plain waits titles
+  plain=() waits=() titles=()
+  _playbash_show softwareupdate -l
+  out=$(softwareupdate -l 2>&1) || rc=$?
+  printf '%s\n' "$out"
+  if [ "$rc" -ne 0 ]; then return "$rc"; fi
+  while IFS=$'\t' read -r kind label title; do
+    case $kind in
+      install) plain+=("$label") ;;
+      restart) waits+=("$label") titles+=("$title") ;;
+    esac
+  done <<<"$(printf '%s\n' "$out" | _playbash_pkg_macos_list)"
+  if [ "${#plain[@]}" -gt 0 ]; then
+    _playbash_pkg_run softwareupdate -i "${plain[@]}" || rc=$?
+  fi
+  case ${#waits[@]} in
+    0) rm -f "$HOME/.cache/playbash/macos-download" "$HOME/.cache/playbash/macos-download.log" ;;
+    1) _playbash_pkg_macos_wait "${waits[0]}" "${titles[0]}" ;;
+    *) for title in "${titles[@]}"; do playbash_reboot "$title waits to be installed"; done ;;
+  esac
   return "$rc"
 }
 

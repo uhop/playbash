@@ -629,10 +629,10 @@ the dotfiles' daily runs `dcm` as `docker`, and its stacks are `docker/media` an
 A section's heading is a blank line and its name; a package step's command line is the command as it
 runs. Both go to stdout through `_playbash_show`, bold cyan when stdout is a terminal (Eugene,
 2026-12-13, the look the dotfiles' `echoRun --bold` gave `upd`). The terminal is tested at each
-line, so a section redirected to a file stays plain there; a step that pipes its command, as
-`softwareupdate` does into `tee`, shows the line before the pipe. `NO_COLOR` and `PLAYBASH_NO_COLOR`
-turn off these and the colored events, by the rule `src/output.js` applies. The colors are written
-out in `playbash.sh`: `options.bash` needs bash 4.
+line, so a section redirected to a file stays plain there; a step that captures its command, as the
+`softwareupdate` one does its list, shows the line first. `NO_COLOR` and `PLAYBASH_NO_COLOR` turn
+off these and the colored events, by the rule `src/output.js` applies. The colors are written out in
+`playbash.sh`: `options.bash` needs bash 4.
 
 ### Package-manager steps
 
@@ -648,7 +648,7 @@ design's question 7), so the bundled examples and the fleet's own scripts share 
   `-y` answers its prompts. Each prints the command line before running it.
 - `playbash_pkg_reboot_check` reports a pending reboot as a `reboot` action: Debian's
   `/var/run/reboot-required` (with `.pkgs` as the reason), or Fedora's `needs-restarting -r` when
-  its exit status is 1, and `softwareupdate` reports its own restart from its output.
+  its exit status is 1. The `softwareupdate` step reports a Mac's waiting restart itself.
 
 A step that needs root runs through `sudo`, and directly as root. What `sudo` is stays the caller's
 business: the dotfiles alias it to `doas` in `bootstrap.sh`, and since the step calls `sudo` in
@@ -658,14 +658,32 @@ passwordless rules can name them exactly; with `-y` they are `apt update`, `apt 
 `apt autoremove -y`, `apt autoclean -y`, `dnf upgrade -y`, `dnf autoremove -y`, `dnf clean all`,
 `zypper refresh`, `zypper update -y`, `pacman -Syu --noconfirm`, `apk update`, `apk upgrade`, and
 `snap refresh`, the ones the dotfiles' sudoers and doas rules already allow among them. `brew`,
-`mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. Some macOS updates,
-usually macOS itself, make `softwareupdate` ask for a password, so that host stops with
-`needs sudo`; on the fleet that status is how a waiting macOS update shows, and it is installed at
-the Mac (Eugene, 2026-12-11) or over SSH, with
-`sudo softwareupdate -i LABEL --user NAME --stdinpass -R`, which took the fleet's Mac from macOS
-27.2.1 to 27.3 on 2026-12-15. The step can't do that itself: `softwareupdate` refuses `-R` without
-root, and the restart would end the playbook. `tests/run-tests.sh` holds the command lines to these
-with stub managers and a stub `sudo`.
+`mas`, `flatpak`, and `softwareupdate` run as the user, as `upd` runs them. `tests/run-tests.sh`
+holds the command lines to these with stub managers and a stub `sudo`.
+
+The `softwareupdate` step never installs an update that restarts the Mac, usually macOS itself.
+Through 4.1.0 it ran `softwareupdate -i -a`, which asked for a password, so the host stopped with
+`needs sudo` and its other managers waited; and it looked for a restart in words the tool doesn't
+print, so it reported none. The step reads `softwareupdate -l`, installs the updates without
+`Action: restart` by label, with no password, and reports the others as a `reboot` action.
+
+It also starts such an update's download in the background, so the run doesn't wait for it (Eugene,
+2026-12-15):
+
+- `softwareupdate -d` asks for a password before a macOS download, as `-i` does, and a background
+  process can't answer. The step passes `--stdinpass` with an empty input instead. macOS 27.2.1
+  checked that password only after the download, which Apple doesn't document.
+- So the step decides by the output. It waits for the first `Downloading: N%` line before it says
+  that the download started, and warns when the process ends without one. A password rejected after
+  the whole download is expected, and the prepared update stays (seen on 2026-12-15).
+- The download runs in a process group of its own, since the wrapper sends `SIGTERM` to the
+  playbook's when the run ends.
+- `~/.cache/playbash/macos-download` names the update whose download was tried, so each is tried
+  once. When several wait, none is downloaded, and the person picks.
+
+Installing one takes `sudo softwareupdate -i LABEL --user NAME --stdinpass -R`, which took the
+fleet's Mac from macOS 27.2.1 to 27.3 over SSH on 2026-12-15. The step doesn't: it has no password,
+and the restart would end the playbook.
 
 The fleet's `upd`, `cln`, and `dcm`, which run outside playbash too, source the helper and the steps
 through `playbash --libs`, which prints the installed package's `remote/` folder (ruled 2026-12-11),

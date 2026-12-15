@@ -1048,7 +1048,7 @@ printf '=== package-manager steps ===\n'
 pkgbin="$work/pkgbin"
 pkglog="$work/pkg.log"
 mkdir -p "$pkgbin"
-for t in bash sh env id uname head grep mktemp tee rm date cat sed tr dirname basename; do
+for t in bash sh env id uname head grep mktemp rm date cat sed tr dirname basename awk mkdir ps sleep tail; do
   ln -s "$(command -v "$t")" "$pkgbin/$t"
 done
 stub() { printf '%s\n' '#!/bin/sh' "echo \"$1 \$*\" >>\"$pkglog\"" "${2:-exit 0}" >|"$pkgbin/$1" && chmod +x "$pkgbin/$1"; }
@@ -1118,11 +1118,127 @@ check 'and plain there with NO_COLOR' \
   test "$(shown "$brew_section" NO_COLOR=)" = $'\ntools\nbrew update\nbrew upgrade -y'
 check 'or PLAYBASH_NO_COLOR' \
   test "$(shown "$brew_section" PLAYBASH_NO_COLOR=1)" = $'\ntools\nbrew update\nbrew upgrade -y'
-check 'a command line whose output goes through a pipe keeps its color' \
+check 'a command line whose output is captured keeps its color' \
   test "$(stub softwareupdate 'echo none' && shown 'playbash_pkg_upgrade softwareupdate')" = \
-  "${in_color}softwareupdate -i -a$plain"$'\nnone'
+  "${in_color}softwareupdate -l$plain"$'\nnone'
 check 'an event shown by hand is plain with NO_COLOR too' \
   test "$(shown 'unset PLAYBASH_REPORT; playbash_info hello' NO_COLOR=1)" = 'INFO   hello'
+
+printf '=== macOS updates ===\n'
+# The list is what softwareupdate printed on macOS 27.2.1. The stub's download
+# takes a moment, so a step that waits for it shows.
+sw_list() { # usage: sw_list [tools] [macos] [upgrade]
+  printf 'Software Update Tool\n\nFinding available software\n' >|"$work/sw-list"
+  local update
+  for update in "$@"; do
+    case $update in
+      tools) printf '* Label: Command Line Tools for Xcode 27.4-27.4\n\tTitle: Command Line Tools for Xcode 27.4, Version: 27.4, Size: 525423KiB, Recommended: YES, \n' ;;
+      macos) printf '* Label: macOS 27.4-26D55\n\tTitle: macOS 27.4, Version: 27.4, Size: 6294149KiB, Recommended: YES, Action: restart, \n' ;;
+      upgrade) printf '* Label: macOS 28.0-27A10\n\tTitle: macOS 28.0, Version: 28.0, Size: 9294149KiB, Recommended: YES, Action: restart, \n' ;;
+    esac
+  done >>"$work/sw-list"
+}
+stub softwareupdate "echo \"softwareupdate \$*\" >>'$work/sw-log'
+case \$1 in
+  -l) cat '$work/sw-list'; exit \"\$(cat '$work/sw-list-rc')\" ;;
+  -i) exit \"\$(cat '$work/sw-install-rc')\" ;;
+  -d)
+    if read -r line; then echo \"input: \$line\"; fi >'$work/sw-input'
+    printf 'Software Update Tool\\n\\nFinding available software\\nDownloading macOS 27.4\\n\\n'
+    mode=\$(cat '$work/sw-mode')
+    if [ \"\$mode\" != refused ]; then printf 'Downloading: 0.10%%\\rDownloading: 34.25%%\\r'; sleep 3; fi
+    if [ \"\$mode\" = cut ]; then echo done >'$work/sw-done'; exit 143; fi
+    if [ \"\$mode\" = whole ]; then printf 'Downloading: 100.00%%\\r'; fi
+    echo 'Failed to download & prepare update: Error Domain=SUOSUNotificationManagerErrorDomain Code=104 \\\"(null)\\\" UserInfo={NSUnderlyingError=0x7c70dad830 {Error Domain=com.apple.LocalAuthentication Code=-1 \\\"Password rejected (3)\\\"}}'
+    echo done >'$work/sw-done'
+    exit 1
+    ;;
+esac"
+echo 0 >|"$work/sw-list-rc"
+echo 0 >|"$work/sw-install-rc"
+echo whole >|"$work/sw-mode"
+sw_step() { pkg 'playbash_section softwareupdate playbash_pkg_upgrade softwareupdate; playbash_section_report' || true; }
+sw_said() { grep -qF "\"msg\":\"$1\"" "$work/pkg.jsonl"; }
+sw_quiet() { ! grep -q '"level":"action"' "$work/pkg.jsonl" 2>/dev/null; }
+sw_downloads() { grep -c '^softwareupdate -d' "$pkglog" || true; }
+sw_finished() { # the stub's download, waited for by its own mark
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    [[ ! -e $work/sw-done ]] || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+sw_list tools
+sw_step >/dev/null
+check 'an update that needs no restart installs, by its label' \
+  test "$(logged)" = 'softwareupdate -l|softwareupdate -i Command Line Tools for Xcode 27.4-27.4'
+check 'with nothing to report' sw_quiet
+sw_list tools macos
+command rm -f "$work/sw-done"
+sw_step >/dev/null
+check 'one that restarts the Mac is not installed' bash -c '! grep "^softwareupdate -i" "$1" | grep -q macOS' _ "$pkglog"
+check 'the others are' grep -qx 'softwareupdate -i Command Line Tools for Xcode 27.4-27.4' "$pkglog"
+check 'its download starts, and the step does not wait for it' test ! -e "$work/sw-done"
+check 'which is reported' sw_said 'macOS 27.4 started downloading in the background'
+sw_step >/dev/null
+check 'a run meanwhile starts no second one' test "$(sw_downloads)" = 0
+check 'and says it goes on' sw_said 'macOS 27.4 is still downloading'
+check 'the download ends' sw_finished
+check 'asked for no password, and was given none' test ! -s "$work/sw-input"
+check 'by name, as the user' grep -qx "softwareupdate -d macOS 27.4-26D55 --user $(id -un) --stdinpass" "$work/sw-log"
+sw_step >/dev/null
+check 'after it the update is reported as a waiting restart' sw_said 'macOS 27.4 waits to be installed'
+check 'of the reboot kind' grep -q '"kind":"reboot"' "$work/pkg.jsonl"
+check 'and is not downloaded again' test "$(sw_downloads)" = 0
+check 'a password rejected after the whole download is no warning' bash -c '! grep -q "\"level\":\"warn\"" "$1"' _ "$work/pkg.jsonl"
+for mode in refused cut; do
+  sw_list
+  sw_step >/dev/null
+  sw_list macos
+  echo "$mode" >|"$work/sw-mode"
+  command rm -f "$work/sw-done"
+  sw_step >/dev/null
+  if [[ $mode == refused ]]; then
+    check 'a password refused before the download is a warning at once' sw_said 'macOS 27.4 did not start downloading: password rejected'
+  else
+    check 'a download cut short ends' sw_finished
+    sw_step >/dev/null
+    check 'and says where it stopped' sw_said 'macOS 27.4 stopped downloading at 34.25%'
+  fi
+  check 'with the update still reported' sw_said 'macOS 27.4 waits to be installed'
+  sw_step >/dev/null
+  check 'the warning is given once' bash -c '! grep -q "\"level\":\"warn\"" "$1"' _ "$work/pkg.jsonl"
+  check 'and the download not tried again' test "$(sw_downloads)" = 0
+done
+echo whole >|"$work/sw-mode"
+sw_list
+sw_step >/dev/null
+check 'once installed there is nothing to report' sw_quiet
+sw_list macos
+command rm -f "$work/sw-done"
+shown 'playbash_section softwareupdate playbash_pkg_upgrade softwareupdate' >/dev/null || true
+check 'the run under the wrapper ends first' test ! -e "$work/sw-done"
+check 'and the download outlives it' sw_finished
+sw_list
+sw_step >/dev/null
+sw_list macos upgrade
+sw_step >/dev/null
+check 'of two, neither is downloaded' test "$(sw_downloads)" = 0
+check 'and both are reported' bash -c 'grep -q "macOS 27.4 waits" "$1" && grep -q "macOS 28.0 waits" "$1"' _ "$work/pkg.jsonl"
+sw_list tools macos
+echo 1 >|"$work/sw-list-rc"
+sw_step >/dev/null
+check 'a list that fails fails the section' sw_said 'failed (exit 1)'
+check 'and nothing is installed' test "$(logged)" = 'softwareupdate -l'
+echo 0 >|"$work/sw-list-rc"
+echo 1 >|"$work/sw-install-rc"
+command rm -f "$work/sw-done"
+sw_step >/dev/null
+check 'an install that fails fails it too' sw_said 'failed (exit 1)'
+check 'and the waiting update is still reported' sw_said 'macOS 27.4 started downloading in the background'
+check 'the last download ends' sw_finished
 command rm -f "$pkgbin/softwareupdate"
 example() {
   command rm -f "$pkglog" "$work/pkg.jsonl"
