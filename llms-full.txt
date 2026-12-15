@@ -54,7 +54,7 @@ brew install uhop/tap/playbash
 - `playbash list`: every playbook name this machine can run; a bundled example is marked `(bundled)`.
 - `playbash hosts`: the inventory's hosts with their addresses, then its groups.
 - `playbash log [HOST] [PLAYBOOK] [--stats [--by-command]] [--prune AGE [--apply] [--verbose]]`: show the latest log with terminal escapes removed, or count or prune logs under `~/.cache/playbash/runs/`.
-- `playbash doctor`: check this machine's SSH setup, inventory, and playbooks, and each host's reach, `zstd`, and local additions.
+- `playbash doctor`: check this machine's SSH setup, inventory, and playbooks, and each host's reach, `python3`, `zstd`, and local additions. Exits 1 when a check fails; a warning is no failure.
 - `playbash -v` prints the version; `playbash --bash-completion` prints the completion script; `playbash --libs` prints the installed package's `remote/` folder, which holds `playbash.sh`, `playbash-pkg.sh`, and the PTY wrapper.
 
 `{host}` in a `put`, `get`, or `push` path expands for each target; a target without the file is skipped.

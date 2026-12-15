@@ -57,6 +57,7 @@ import {LOG_DIR, PLAYBOOK_PREFIX, STAGING_DIR} from './paths.js';
 import {requirePlaybook} from './playbooks.js';
 import {die} from './errors.js';
 import {shellQuote, shellQuotePath} from './shell-escape.js';
+import {sshFailure} from './ssh-errors.js';
 import {run} from './subprocess.js';
 
 // --- children and signals ---
@@ -170,16 +171,6 @@ async function cancelAll(sig) {
 
 // --- preflight connectivity check ---
 
-const SSH_FAILURES = [
-  [/host key verification failed/i, 'host key'],
-  [/permission denied/i, 'auth denied'],
-  [/connection timed out/i, 'timeout'],
-  [/connection refused/i, 'refused'],
-  [/no route to host/i, 'no route'],
-  [/could not resolve hostname|name or service not known/i, 'unknown host'],
-  [/kex_exchange_identification/i, 'connection drop']
-];
-
 // The targets that ssh can't reach, as a Map of name → reason.
 export async function probeConnectivity(targets) {
   const results = await Promise.all(
@@ -189,9 +180,7 @@ export async function probeConnectivity(targets) {
   );
   const offline = new Map();
   results.forEach(({code, stderr}, i) => {
-    if (code === 0) return;
-    const known = SSH_FAILURES.find(([text]) => text.test(stderr));
-    offline.set(targets[i].name, known ? known[1] : 'offline');
+    if (code !== 0) offline.set(targets[i].name, sshFailure(stderr).reason);
   });
   return offline;
 }

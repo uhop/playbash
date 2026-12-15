@@ -945,13 +945,12 @@ Two sections:
 
 - **Environment** (sequential, operator-side). Each item produces a `{name, status, message, hint?}`
   record with `status` ∈ `{ok, warn, fail}`:
-  - `~/.ssh/config` exists.
+  - `~/.ssh/config` exists, or a `warn`: ssh works without one.
   - Effective `ControlMaster`, `ControlPersist`, `ControlPath` queried via
     `ssh -G nonexistent.example.invalid` — using a non-routable hostname makes the call fast (no
     network) while still letting `Host *` and `Match` blocks apply. The output is parsed into a
     `Map<lowercased option name, value>`. `ControlMaster auto` is `ok`; anything else (or unset) is
     `warn` with a hint.
-  - At least one of `id_ed25519`, `id_rsa`, `id_ecdsa`, `id_dsa` exists in `~/.ssh`.
   - `ssh-add -L` exit 0 with output → `ok` (count of identities). Exit 1 (no identities) or 2 (no
     agent) → `warn` (best-effort: macOS keychain may bypass the agent).
   - Inventory file present + parseable via the existing `loadInventory()`, reported as hosts and
@@ -970,18 +969,13 @@ Two sections:
   worst of any item:
   - **Self skip.** `isSelfAddress` from `inventory.js`; self entries record a single
     `(self) — skipped` `ok` item and bypass the ssh probe.
-  - **ssh-config alias presence.** Walk `~/.ssh/config` plus `Include` directives (relative paths
-    resolved against `~/.ssh`, the common `dir/*` glob handled inline without a glob lib), collect
-    literal `Host` patterns (skipping wildcards `*`/`?`). The check only fires when the inventory
-    address looks like a _short_ name (no `.` or `:`) — FQDNs and IPs resolve directly via DNS and
-    don't benefit from a Host alias. A short name with no matching Host entry is a `warn` with a
-    hint to add one so user/port/identity become explicit.
-  - **Connectivity probe.** `ssh -o BatchMode=yes -o ConnectTimeout=5 <addr> true` with an 8-second
-    outer timeout that SIGKILLs the subprocess (the `run()` helper in doctor.js handles this
-    generically — never throws, always resolves with `{code, stdout, stderr, timedOut}`). Failures
-    are routed through `classifySshError()` which buckets stderr into `auth`, `timeout`, `refused`,
-    `no route`, `unknown host`, `host key`, `connection drop`, or a 60-char fallback, each with a
-    tailored hint.
+  - **Reach and python3, in one call.** `ssh -o BatchMode=yes -o ConnectTimeout=5 <addr>` with an
+    8-second limit on the whole. The command prints a line, then has python3 print its version, so
+    an answer without the version is a `fail` for python3, which every run needs. It runs python3
+    because a Mac without the developer tools has one that doesn't work. When ssh itself fails,
+    `sshFailure` (`src/ssh-errors.js`, shared with the runner's preflight check) names the reason
+    and a hint, and a failure it doesn't know shows ssh's own first line, with no escapes.
+  - **zstd.** Asked again at each `doctor`, and recorded for transfers and staging.
   - **Local additions.** On a reachable host, the same listing over ssh, through `sh -c` so a zsh
     login shell's no-match error never decides it: an `ok` item naming the files, a `fail` item for
     one that does not parse, nothing when the host has none.
@@ -992,9 +986,14 @@ section with three (`name`, `address`, item label), reusing `COLOR` from `output
 under the host row. The summary line `N ok · N warn · N fail` is computed across the union of env
 and host items. Exit code is 1 if any `fail` is present (warns are non-fatal), 0 otherwise.
 
-The whole module is one-shot: no shared state with the runner, no caching, no opt-in flags. ~310
-lines, no third-party deps. Adding new checks is a matter of pushing one more `result(...)` into
-`checks` (env) or `out.items` (host).
+**What it stopped checking** (the 2026-12-13 audit). Through 4.1.0 it failed when none of four key
+names was in `~/.ssh`, though a key can have any name, and the reach check shows whether one works.
+It also warned about an inventory host with no `Host` entry, by a parser of its own that couldn't
+read `Include ~/…`, so it warned about every host of such a configuration. `ssh` reads its
+configuration itself, and a host that resolves needs no entry.
+
+Adding a check is a matter of pushing one more `result(...)` into `checks` (env) or `out.items`
+(host).
 
 ## Versioning
 

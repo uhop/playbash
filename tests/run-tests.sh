@@ -343,6 +343,51 @@ check 'no staging left a temporary file' bash -c \
   '! find "$@" -path "*/playbash-staging/.*" | grep -q .' _ "$HOSTS_DIR" "$HOME/.cache"
 check 'no host left an empty log' bash -c '! find "$1" -name "*.log" -empty | grep -q .' _ "$HOME/.cache/playbash/runs"
 
+printf '=== doctor on hosts ===\n'
+# `nopy` has no python3, `gone` has no address, and `shut` refuses the key.
+mkdir -p "$work/docbin" "$work/nopy" "$HOSTS_DIR/nopy"
+for t in sh bash; do ln -s "$(command -v "$t")" "$work/nopy/$t"; done
+printf '%s\n' '#!/bin/sh' 'for a; do case $a in' \
+  '  gone) echo "ssh: Could not resolve hostname gone: Name or service not known" >&2; exit 255 ;;' \
+  '  shut) echo "me@shut: Permission denied (publickey)." >&2; exit 255 ;;' \
+  '  odd) printf "\033]0;owned\007strange words\n" >&2; exit 255 ;;' \
+  "  nopy) PATH='$work/nopy'; export PATH; exec '$work/hostbin/ssh' \"\$@\" ;;" \
+  'esac; done' "exec '$work/hostbin/ssh' \"\$@\"" >|"$work/docbin/ssh"
+chmod +x "$work/docbin/ssh"
+doctor() { PATH="$work/docbin:$PATH" time_limit "$HOME/.local/bin/playbash" doctor 2>|"$work/stderr" | sed 's/\x1b\[[0-9;]*m//g'; }
+mkdir -p "$HOME/.ssh/config.d"
+cp "$HOME/.ssh/config" "$work/ssh-config"
+printf 'Include ~/.ssh/config.d/*\n' >|"$HOME/.ssh/config"
+printf 'Host inst\n' >|"$HOME/.ssh/config.d/hosts"
+inventory '{"inst": "inst"}'
+rc=0
+out=$(doctor) || rc=$?
+check 'a setup that works passes, whatever its key is called' test "$rc" = 0
+check 'the host is reached' matches "$out" '✓ reachable in '
+check 'with the python3 that a run needs' matches "$out" '✓ python3 [0-9]+\.[0-9]+'
+check 'and nothing is said about its ssh config' bash -c '! grep -q "Host entry" <<<"$1"' _ "$out"
+inventory '{"nopy": "nopy"}'
+rc=0
+out=$(doctor) || rc=$?
+check 'a host without python3 fails' test "$rc" = 1
+check 'and says so' matches "$out" '✗ python3: missing or not working'
+check 'though it is reached' matches "$out" '✓ reachable in '
+inventory '{"gone": "gone", "shut": "shut", "odd": "odd"}'
+out=$(doctor || true)
+check 'a host with no address is named so' matches "$out" '✗ gone +gone +unknown host'
+check 'one that refuses the key' matches "$out" '✗ shut +shut +auth denied'
+check 'with the way to install it' matches "$out" 'ssh-copy-id'
+check 'and another failure in the words of ssh' matches "$out" 'strange words'
+check 'without its escapes' bash -c '! grep -q "owned" <<<"$1"' _ "$out"
+rm -f "$HOME/.ssh/config"
+inventory '{"inst": "inst"}'
+rc=0
+out=$(doctor) || rc=$?
+check 'no ssh config is a warning' matches "$out" '⚠ ssh config'
+check 'and no failure' test "$rc" = 0
+command mv "$work/ssh-config" "$HOME/.ssh/config"
+command rm -rf "$HOME/.ssh/config.d"
+
 printf '=== a name falls back to the bundled example ===\n'
 # examples/hello prints "hello from <host>"; the copies below print whose they are.
 mine() { printf '%s\n' '#!/usr/bin/env bash' "echo \"hello: $2\"" >|"$1/playbash-hello" && chmod +x "$1/playbash-hello"; }

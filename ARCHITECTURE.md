@@ -27,7 +27,7 @@ src/
   paths.js            # path constants; finds remote/, examples/, completion.bash beside itself
   shell-escape.js     # quoting for remote command lines
   subprocess.js       # short-lived subprocess helper
-  ssh-config.js       # Host names from ~/.ssh/config and its Includes
+  ssh-errors.js       # why ssh could not reach a host, from what it printed
   errors.js           # die(): exit with a message
   completion.bash     # bash completion, printed by --bash-completion
 remote/
@@ -45,10 +45,10 @@ dev-docs/
 
 ```
 bin/playbash ── runner, commands, transfer, inventory, output, doctor, paths, errors
-runner ──────── output, render, sidecar, staging, playbooks, paths, shell-escape, subprocess, errors
+runner ──────── output, render, sidecar, staging, playbooks, paths, shell-escape, ssh-errors, subprocess, errors
 staging ─────── runner (registerChild, read at call time), capabilities, host-cache, output, playbooks, paths, shell-escape
 transfer ────── runner, staging, capabilities, output, shell-escape, errors
-doctor ──────── capabilities, inventory, logs, playbooks, paths, output, shell-escape, ssh-config, subprocess
+doctor ──────── capabilities, inventory, logs, playbooks, paths, output, shell-escape, ssh-errors, subprocess
 commands ────── inventory, logs, playbooks, paths, output, errors
 capabilities ── staging (sshRun), host-cache
 logs ────────── paths

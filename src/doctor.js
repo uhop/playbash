@@ -1,40 +1,12 @@
-// src/doctor.js — `playbash doctor` diagnostic subcommand.
-//
-// Validates the operator environment and per-host connectivity before
-// the user hits a cryptic ssh error mid-run. Two sections:
-//
-//   1. Environment checks (operator-side, run sequentially):
-//        - ~/.ssh/config exists
-//        - ssh effective options: ControlMaster, ControlPersist, ControlPath
-//          (queried via `ssh -G dummyhost` so Match/Host * blocks apply)
-//        - private key files present in ~/.ssh
-//        - ssh-agent has at least one key loaded (best-effort: macOS
-//          keychain may bypass this)
-//        - inventory file present and parseable
-//        - ~/.local/bin/playbash-* are executable, and which bundled examples run
-//        - playbash.sh and playbash-wrap.py exist locally
-//        - python3 on PATH (needed for the wrapper on the operator side
-//          when running @self)
-//
-//   2. Host checks (per host the inventory lists, in parallel):
-//        - reachable: ssh -o BatchMode=yes -o ConnectTimeout=5 host true
-//          (failures are classified from stderr: timeout, refused, auth,
-//          unknown host, host key, other)
-//        - ssh-config alias presence: warn if the inventory name has no
-//          literal Host entry in ~/.ssh/config or any Include'd file
-//          (the user is relying on DNS resolution; usually intentional
-//          but worth surfacing)
-//        - self hosts are skipped with a "(self)" tag, no ssh probe
-//
-// Output: green ✓ / orange ⚠ / red ✗ glyphs, optional hints under
-// failures and warnings, summary line at the bottom. Exit code 0 if no
-// failures (warns are OK), 1 otherwise.
+// src/doctor.js — `playbash doctor`: what on this machine, or on a host, would
+// make a run fail or go slowly, each with a hint. Exits 1 when a check fails;
+// a warning is no failure.
 
 import {existsSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 
-import {COLOR, finish} from './output.js';
+import {COLOR, finish, plainText, truncateStatus} from './output.js';
 import {INVENTORY_PATH, isSelfAddress, loadInventory} from './inventory.js';
 import {
   HELPER_LIB,
@@ -48,7 +20,7 @@ import {
 } from './paths.js';
 import {humanSize, measureLogs} from './logs.js';
 import {shellQuote} from './shell-escape.js';
-import {parseHostNames} from './ssh-config.js';
+import {sshFailure} from './ssh-errors.js';
 import {run} from './subprocess.js';
 import {refreshHostZstd} from './capabilities.js';
 import {listPlaybooks} from './playbooks.js';
@@ -70,19 +42,13 @@ function parseLocal(stdout) {
   return {ok, bad};
 }
 
-const SSH_DIR = join(homedir(), '.ssh');
-const SSH_CONFIG = join(SSH_DIR, 'config');
-const PRIVATE_KEYS = ['id_ed25519', 'id_rsa', 'id_ecdsa', 'id_dsa'];
-
-// --- result helper ---
+const SSH_CONFIG = join(homedir(), '.ssh', 'config');
 
 function result(name, status, message, hint) {
   return {name, status, message, hint};
 }
 
-// --- subprocess helpers ---
-
-// Parse `ssh -G <host>` output into a Map of lowercased option name → value.
+// What ssh would use for a host, as a Map of lowercased option → value.
 async function sshEffectiveOptions(host) {
   const r = await run('ssh', ['-G', host], {timeoutMs: 5000});
   const map = new Map();
@@ -97,59 +63,17 @@ async function sshEffectiveOptions(host) {
   return map;
 }
 
-// --- ssh error classification ---
-
-function classifySshError(stderr, timedOut) {
-  if (timedOut) {
-    return {category: 'timeout', hint: 'host offline or firewall blocking the connection'};
-  }
-  const s = stderr.toLowerCase();
-  if (s.includes('permission denied')) {
-    return {category: 'auth', hint: 'run `ssh-copy-id <host>` to install your public key'};
-  }
-  if (s.includes('connection timed out')) {
-    return {category: 'timeout', hint: 'host offline or firewall blocking the connection'};
-  }
-  if (s.includes('connection refused')) {
-    return {category: 'refused', hint: 'sshd not running on the target, or wrong port'};
-  }
-  if (s.includes('no route to host')) {
-    return {category: 'no route', hint: 'network unreachable from this machine'};
-  }
-  if (s.includes('could not resolve hostname') || s.includes('name or service not known')) {
-    return {
-      category: 'unknown host',
-      hint: 'host not resolving — fix DNS / /etc/hosts, or set `HostName` in the matching ~/.ssh/config Host entry'
-    };
-  }
-  if (s.includes('host key verification failed')) {
-    return {
-      category: 'host key',
-      hint: 'review ~/.ssh/known_hosts; consider `ssh-keygen -R <host>`'
-    };
-  }
-  if (s.includes('kex_exchange_identification')) {
-    return {category: 'connection drop', hint: 'sshd dropped the connection — check remote logs'};
-  }
-  // Generic fallback. Trim noisy first-line.
-  const firstLine = stderr.split(/\r?\n/).find(l => l.trim()) || 'ssh failed';
-  return {category: firstLine.trim().slice(0, 60), hint: undefined};
-}
-
 // --- environment checks ---
 
 async function checkEnv() {
   const checks = [];
 
-  // ~/.ssh/config exists
   if (existsSync(SSH_CONFIG)) {
     checks.push(result('ssh config', 'ok', `${SSH_CONFIG}`));
   } else {
-    checks.push(result('ssh config', 'fail', `${SSH_CONFIG} missing`, 'create ~/.ssh/config'));
+    checks.push(result('ssh config', 'warn', `${SSH_CONFIG} missing`, 'create ~/.ssh/config'));
   }
 
-  // Effective ssh options via `ssh -G`. We use a non-routable hostname so
-  // the call is fast and any Match/Host * blocks still apply.
   const opts = await sshEffectiveOptions('nonexistent.example.invalid');
   const cm = opts.get('controlmaster') || '';
   if (cm.toLowerCase() === 'auto') {
@@ -166,8 +90,7 @@ async function checkEnv() {
   }
 
   const cpersist = opts.get('controlpersist') || '';
-  // ssh -G prints `controlpersist 0` when not set; any positive integer or
-  // a duration string like `5m` is fine.
+  // `ssh -G` prints 0 when it is not set.
   if (cpersist && cpersist !== '0' && cpersist !== 'no') {
     checks.push(result('ControlPersist', 'ok', cpersist));
   } else {
@@ -190,22 +113,7 @@ async function checkEnv() {
     );
   }
 
-  // Private keys
-  const foundKeys = PRIVATE_KEYS.filter(k => existsSync(join(SSH_DIR, k)));
-  if (foundKeys.length > 0) {
-    checks.push(result('private key', 'ok', foundKeys.join(', ')));
-  } else {
-    checks.push(
-      result(
-        'private key',
-        'fail',
-        `none of ${PRIVATE_KEYS.join(', ')} found in ~/.ssh`,
-        'run `ssh-keygen -t ed25519` to create one'
-      )
-    );
-  }
-
-  // ssh-agent (best-effort: macOS keychain may bypass this)
+  // Not needed on macOS, whose keychain can hold the key.
   const sa = await run('ssh-add', ['-L'], {timeoutMs: 3000});
   if (sa.code === 0 && sa.stdout.trim()) {
     const n = sa.stdout.trim().split(/\r?\n/).length;
@@ -216,7 +124,7 @@ async function checkEnv() {
         'ssh-agent',
         'warn',
         'agent has no identities',
-        `run \`ssh-add ~/.ssh/${foundKeys[0] || 'id_ed25519'}\``
+        'run `ssh-add`, with the path of a key that has a name of its own'
       )
     );
   } else {
@@ -230,7 +138,6 @@ async function checkEnv() {
     );
   }
 
-  // Inventory
   const inv = loadInventory();
   if (!inv.present) {
     checks.push(
@@ -253,8 +160,6 @@ async function checkEnv() {
     );
   }
 
-  // Local playbooks: the user's own must be executable; a bundled example
-  // runs for a name the user has no copy of.
   let playbooks = [];
   try {
     playbooks = listPlaybooks();
@@ -295,7 +200,6 @@ async function checkEnv() {
     );
   }
 
-  // The helper libraries a run stages
   for (const [name, path] of [
     ['playbash.sh', HELPER_LIB],
     ['playbash-pkg.sh', PKG_LIB]
@@ -307,7 +211,6 @@ async function checkEnv() {
     }
   }
 
-  // Host-local additions; one that does not parse is skipped by its playbook
   const local = parseLocal((await run('sh', ['-c', LIST_LOCAL], {timeoutMs: 5000})).stdout);
   if (local.bad.length > 0) {
     checks.push(
@@ -322,7 +225,6 @@ async function checkEnv() {
     checks.push(result('local additions', 'ok', local.ok.join(', ') || `none (${LOCAL_DIR})`));
   }
 
-  // PTY wrapper
   if (existsSync(PTY_WRAPPER)) {
     checks.push(result('PTY wrapper', 'ok', PTY_WRAPPER));
   } else {
@@ -331,7 +233,7 @@ async function checkEnv() {
     );
   }
 
-  // python3 on PATH (operator side; needed for @self runs)
+  // For @self.
   const py = await run('python3', ['--version'], {timeoutMs: 3000});
   if (py.code === 0) {
     const v = (py.stdout || py.stderr).trim();
@@ -347,7 +249,6 @@ async function checkEnv() {
     );
   }
 
-  // Run logs
   const logs = measureLogs();
   if (logs.length > 0) {
     const bytes = logs.reduce((sum, {size}) => sum + size, 0);
@@ -367,7 +268,17 @@ async function checkEnv() {
 
 // --- per-host checks ---
 
-async function checkHost(name, address, configHostNames) {
+const onHost = (address, line) =>
+  run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', address, '--', line], {
+    timeoutMs: 8000
+  });
+
+// One call says whether ssh reaches the host and whether python3 runs there,
+// which every run needs. On a Mac without the developer tools it is there and
+// doesn't run.
+const PROBE = `echo reached; python3 -c 'import sys; print("python3", sys.version.split()[0])'`;
+
+async function checkHost(name, address) {
   const out = {name, address, status: 'ok', items: []};
   const isSelf = await isSelfAddress(address);
   if (isSelf) {
@@ -375,33 +286,24 @@ async function checkHost(name, address, configHostNames) {
     return out;
   }
 
-  // ssh-config alias presence. Only meaningful for short names — FQDNs
-  // and IP addresses resolve directly via DNS, no Host alias needed. We
-  // skip the check when the address contains a dot (FQDN, IPv4) or a
-  // colon (IPv6).
-  const looksShort = !/[.:]/.test(address);
-  if (looksShort && !configHostNames.has(name) && !configHostNames.has(address)) {
-    out.items.push({
-      status: 'warn',
-      label: 'short name with no ssh-config Host entry',
-      hint: `add \`Host ${name}\` to ~/.ssh/config (or ~/.ssh/config.d/) so user/port/identity are explicit`
-    });
-  }
-
-  // Connectivity probe
   const start = Date.now();
-  const r = await run(
-    'ssh',
-    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', address, '--', 'true'],
-    {timeoutMs: 8000}
-  );
+  const {stdout, stderr, timedOut} = await onHost(address, PROBE);
   const elapsed = ((Date.now() - start) / 1000).toFixed(1);
 
-  if (r.code === 0) {
+  if (/^reached\r?$/m.test(stdout)) {
     out.items.push({status: 'ok', label: `reachable in ${elapsed}s`});
 
-    // Probe + refresh the zstd capability cache; skipped on an unreachable
-    // host, where the probe could only fail.
+    const python = /^python3 [\d.]+/m.exec(stdout);
+    if (python) {
+      out.items.push({status: 'ok', label: python[0]});
+    } else {
+      out.items.push({
+        status: 'fail',
+        label: 'python3: missing or not working',
+        hint: `install python3 on ${name}; every run needs it`
+      });
+    }
+
     const hasZstd = await refreshHostZstd(address, name);
     if (hasZstd) {
       out.items.push({status: 'ok', label: 'zstd: present (compressed transfers)'});
@@ -415,11 +317,7 @@ async function checkHost(name, address, configHostNames) {
       });
     }
 
-    const la = await run(
-      'ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', address, '--', LIST_LOCAL],
-      {timeoutMs: 8000}
-    );
+    const la = await onHost(address, LIST_LOCAL);
     const local = parseLocal(la.code === 0 ? la.stdout : '');
     if (local.bad.length > 0) {
       out.items.push({
@@ -431,11 +329,11 @@ async function checkHost(name, address, configHostNames) {
       out.items.push({status: 'ok', label: `local additions: ${local.ok.join(', ')}`});
     }
   } else {
-    const {category, hint} = classifySshError(r.stderr, r.timedOut);
-    out.items.push({status: 'fail', label: category, hint});
+    const {reason, hint} = sshFailure(timedOut ? 'connection timed out' : stderr);
+    const said = truncateStatus(plainText(stderr).trim());
+    out.items.push({status: 'fail', label: reason, hint: hint ?? said});
   }
 
-  // Aggregate worst status across items
   for (const it of out.items) {
     if (it.status === 'fail') {
       out.status = 'fail';
@@ -516,14 +414,11 @@ export async function runDoctor() {
   const {checks: envChecks, inventory} = await checkEnv();
   renderEnv(envChecks);
 
-  // Per-host checks (parallel) over every host the inventory lists: each
-  // is one playbash can reach. Skip when no inventory.
   let hostResults = [];
   if (inventory.hosts.size > 0) {
-    const configHostNames = parseHostNames();
     const hostNames = [...inventory.hosts.keys()].sort();
     hostResults = await Promise.all(
-      hostNames.map(name => checkHost(name, inventory.hosts.get(name).address, configHostNames))
+      hostNames.map(name => checkHost(name, inventory.hosts.get(name).address))
     );
     renderHosts(hostResults);
   }
