@@ -199,7 +199,8 @@ async function resolveAndValidate(targetArg) {
 
 // Prompt the operator for a password with echo disabled. Reads from
 // /dev/tty directly so piped stdin doesn't interfere, and through `head`,
-// which Ctrl-C ends: a read here would hold it off until Enter.
+// which Ctrl-C ends: a read here would hold it off until Enter. The reader
+// prints the prompt, so a Ctrl-C that follows it finds the reader there.
 function promptPassword() {
   let fd;
   try {
@@ -211,8 +212,9 @@ function promptPassword() {
   let typed;
   try {
     stty('-echo');
-    writeSync(fd, 'Password: ');
-    typed = spawnSync('head', ['-n', '1'], {stdio: [fd, 'pipe', fd]});
+    typed = spawnSync('sh', ['-c', 'printf "Password: " >&2; exec head -n 1'], {
+      stdio: [fd, 'pipe', fd]
+    });
   } finally {
     stty('echo');
     writeSync(fd, '\n');

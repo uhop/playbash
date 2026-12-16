@@ -77,8 +77,9 @@ kept() {
 }
 no_ssh() { [[ ! -e $work/ssh.log ]]; }
 section() { awk -v head="$2" '$0 == head { on = 1; next } /^[^ ]/ { on = 0 } on' <<<"$1"; }
-# GNU timeout is missing on a Mac without coreutils; there the run goes unguarded.
-time_limit() { if command -v timeout >/dev/null; then timeout 60 "$@"; else "$@"; fi; }
+# Not every Mac has `timeout`; an alarm set there outlives exec.
+alarm='import os, signal, sys; signal.alarm(60); os.execvp(sys.argv[1], sys.argv[1:])'
+time_limit() { if command -v timeout >/dev/null; then timeout 60 "$@"; else python3 -c "$alarm" "$@"; fi; }
 
 printf '=== groups ===\n'
 inventory '{"linux": ["a", "b"], "mac": ["m"], "all": ["linux", "mac"], "proj": ["p1", "p2"], "a": "a.example"}'
@@ -1252,7 +1253,12 @@ at_prompt() {
 out=$(at_prompt 'pä55\n')
 check 'a typed password with a letter outside ASCII arrives whole' has_line "$out" 'signed in'
 check 'and stays hidden' bash -c '! grep -q "pä55" <<<"$1"' _ "$out"
-out=$(at_prompt '\003')
+# A busy machine starts a program late, and the Ctrl-C can come first.
+printf '%s\n' "import cp from 'node:child_process';" "import {syncBuiltinESMExports} from 'node:module';" \
+  'const start = cp.spawnSync;' \
+  'cp.spawnSync = (...args) => { const t = Date.now(); while (Date.now() - t < 500); return start(...args); };' \
+  'syncBuiltinESMExports();' >"$work/late.mjs"
+out=$(NODE_OPTIONS="--import file://$work/late.mjs" at_prompt '\003')
 check 'Ctrl-C at the prompt ends playbash' has_line "$out" 'status 130'
 check 'with nothing run' test ! -e "$TRIES"
 check 'and the terminal shows what is typed again' matches "$out" '(^|[ ;])echo([ ;]|$)'
