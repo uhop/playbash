@@ -810,8 +810,20 @@ playbook is in the command because an `exec` writes its log beside the others of
   target by `playbash-wrap.py`, see [PTY allocation](#pty-allocation)).
 - The runner maintains a ring buffer of the last N lines (default 5, configurable via `-n`, set
   `-n 0` to disable the rectangle and stream sanitized output raw).
-- Re-renders the rectangle in place using ANSI cursor save/restore + clear-to-end-of-line.
-  Wraps/truncates long lines to terminal width.
+- Both live views draw in place (`InPlace` in `src/render.js`): the cursor moves up over the last
+  draw, and each row is cleared and written again. That holds only while a row takes one line and
+  all the rows fit on the screen, so:
+  - `fitWidth` cuts each row by columns: a tab goes to its stop, a backspace goes back, and an East
+    Asian character or an emoji takes two. Terminals disagree on some characters, so a draw also
+    turns wrapping off (`ESC[?7l`) and on again at its end.
+  - On a short terminal, the board's last lines give way first, down to one, then its hosts. The
+    focused host stays, then come the running, the failed, the succeeded, and the pending ones, and
+    a row counts the rest. Under seven rows, the last lines go too. Through 4.2.0 such a board left
+    a copy of itself at each draw.
+  - Rows are cleared one at a time. `ESC[J` from the top of the screen makes tmux keep the screen in
+    its history.
+- The board lists the hosts in the order they were typed, as the summary does, the finished ones
+  above the others (Eugene, 2026-12-15). Through 4.2.0 each group went from Z to A.
 - Treats `\r\n` as a single line ending; only treats lone `\r` as a progress-bar line reset.
   PTY-translated streams use `\r\n`, so getting this wrong wipes every line before commit (this was
   a bug caught during milestone-5 dogfooding).

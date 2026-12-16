@@ -3,7 +3,7 @@
 # of every name the inventory does not list), put and get on @self, a path pushed to
 # @self, host-local additions (playbash_local and doctor's check), and Ctrl-C (the section
 # trap, the wrapper's SIGUSR1, the board's choice of host, and the run without a terminal),
-# the wrapper's pager settings, the staging of the helper and the wrapper, and the files
+# what the live views draw, the wrapper's pager settings, the staging of the helper and the wrapper, and the files
 # the package finds beside itself.
 #
 # Links the checkout's playbash into an isolated HOME, as npm links a package's bin, with
@@ -601,12 +601,151 @@ rectangle() {
     rect.feed('working\nContinue? ');
     now = 61000;
     rect.redraw();
-    console.log(drawn.replace(/\x1b\[[0-9;]*[A-Za-z]|\r/g, '').trimEnd());
+    console.log(drawn.replace(/\x1b\[[0-9;?]*[A-Za-z]|\r/g, '').trimEnd());
     rect.finish();
   " 2>|"$work/stderr"
 }
 check 'so does the view of one host, beside an unfinished line' \
   test "$(rectangle)" = $'working\nContinue? · quiet 60s'
+
+# A terminal that wraps every row too long for it, whatever it is told, and keeps what scrolls off.
+cat >"$work/terminal.mjs" <<'EOF'
+export class Terminal {
+  isTTY = true;
+  rang = false;
+  raw = '';
+  lines = [[]];
+  x = 0;
+  y = 0;
+  constructor(columns, rows) {
+    this.columns = columns;
+    this.rows = rows;
+  }
+  down() {
+    this.lines[++this.y] ??= [];
+  }
+  write(text) {
+    this.raw += text;
+    for (const [piece, count, end] of text.matchAll(/\x1b\[([0-9;?]*)([A-Za-z])|[^]/gu)) {
+      if (end === 'A') this.y = Math.max(0, this.lines.length - this.rows, this.y - count);
+      else if (end === 'K') this.lines[this.y] = [];
+      else if (end) continue;
+      else if (piece === '\r') this.x = 0;
+      else if (piece === '\b') this.x = Math.max(0, this.x - 1);
+      else if (piece === '\t') this.x = Math.min(this.columns - 1, this.x + 8 - (this.x % 8));
+      else if (piece === '\x07') this.rang = true;
+      else if (piece === '\n' || piece === '\f') this.down();
+      else this.put(piece, /[漢🍺]/u.test(piece) ? 2 : 1);
+    }
+    return true;
+  }
+  put(char, width) {
+    if (this.x + width > this.columns) {
+      this.x = 0;
+      this.down();
+    }
+    this.lines[this.y][this.x] = char;
+    if (width === 2) this.lines[this.y][this.x + 1] = '';
+    this.x += width;
+  }
+  text() {
+    return this.lines
+      .map(line => Array.from(line, char => char ?? ' ').join('').trimEnd())
+      .join('\n')
+      .trimEnd();
+  }
+}
+EOF
+# What a terminal of $1 columns and $2 rows holds after $3 has drawn on it.
+on_terminal() {
+  node --input-type=module -e "
+    import {showOn} from '$src/output.js';
+    import {HostSlot, Rectangle, StatusBoard} from '$src/render.js';
+    import {Terminal} from '$work/terminal.mjs';
+    Date.now = () => 1000;
+    const terminal = new Terminal($1, $2);
+    showOn(terminal);
+    const boardOf = (names, rectHeight) => {
+      const board = new StatusBoard(names.map(n => new HostSlot(n, rectHeight)), {playbook: 'p', rectHeight});
+      board.start();
+      for (const name of names) board.hostStarted(name);
+      return board;
+    };
+    const manyHosts = Array.from({length: 12}, (_, i) => 'h' + (i + 1));
+    $3
+  " 2>|"$work/stderr"
+}
+# Assigned first: bash 3.2 expands braces inside "$(…)".
+drawn=$(on_terminal 40 24 "const board = boardOf(['c', 'a', 'd', 'b'], 0);
+  board.hostFinished('b', {ok: true, elapsedMs: 1000});
+  board.hostFinished('a', {ok: false, statusWord: 'exit 1', elapsedMs: 2000});
+  console.log(terminal.text());
+  board.finish();")
+check 'the board lists the hosts as typed, the finished ones first' \
+  test "$drawn" = $'running p on 4 hosts\n\n✗ a exit 1 in 2.0s\n✓ b in 1.0s\n▶ c running 0s\n· d running 0s'
+drawn=$(on_terminal 40 10 "const board = boardOf(manyHosts, 5);
+  board.hostFinished('h2', {ok: true, elapsedMs: 1000});
+  board.hostFinished('h3', {ok: false, statusWord: 'exit 1', elapsedMs: 2000});
+  board.hostChunk('h1', 'one\\ntwo\\n');
+  console.log(terminal.text());
+  board.finish();")
+check 'on a short terminal it is drawn once, with the hosts to watch and a count of the rest' \
+  test "$drawn" = $'running p on 12 hosts\n\n▶ h1  running 0s\n· h4  running 0s\n· h5  running 0s\n· h6  running 0s\n… 8 more: 6 running, 1 failed, 1 ok\n────────────────────────────────────────\n  two'
+drawn=$(on_terminal 40 10 "const board = boardOf(manyHosts, 5);
+  board.pinFocus('h12', 3000);
+  console.log(terminal.text());
+  board.finish();")
+check 'the focused host among them' matches "$drawn" '▶ h12 running 0s'
+drawn=$(on_terminal 40 5 "const board = boardOf(manyHosts, 5);
+  console.log(terminal.text());
+  board.finish();")
+check 'on a terminal of five rows, too' \
+  test "$drawn" = $'running p on 12 hosts\n\n▶ h1  running 0s\n… 11 more: 11 running'
+drawn=$(on_terminal 40 24 "const board = boardOf(manyHosts, 5);
+  terminal.rows = 10;
+  for (let i = 0; i < 5; ++i) board.draw();
+  console.log(terminal.text());
+  board.finish();")
+check 'a terminal that becomes shorter keeps what scrolled off, once' \
+  test "$(grep -c 'running p' <<<"$drawn")" = 2
+drawn=$(on_terminal 40 10 "const board = boardOf(manyHosts, 5);
+  board.finish();
+  console.log('left: ' + terminal.text());")
+check 'and it leaves nothing behind' test "$drawn" = 'left: '
+drawn=$(on_terminal 40 24 "const board = boardOf(['a', 'b'], 4);
+  board.hostChunk('a', '\\tone\\ttwo\\tthree\\tfour\\tfive\\n' + '漢'.repeat(30) + '\\n🍺 ' + 'x'.repeat(50) + '\\n');
+  board.hostFinished('b', {ok: false, statusWord: 'y'.repeat(60), elapsedMs: 1000});
+  console.log(terminal.text());
+  board.finish();")
+check 'a row with tabs, wide characters, or a long status stays one row' \
+  test "$drawn" = "$(printf '%s\n' 'running p on 2 hosts' '' '✗ b yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' '▶ a running 0s' \
+    '────────────────────────────────────────' '        one     two     three   four' \
+    '  漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢' '  🍺 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')"
+drawn=$(on_terminal 40 24 "const rect = new Rectangle(3);
+  rect.start();
+  rect.feed('do\\fne\\x07\\n' + '1/32\\b\\b\\b\\b'.repeat(20) + '2/32');
+  console.log(terminal.text() + (terminal.rang ? ' rang' : ''));
+  rect.finish();")
+check 'a bell or a form feed in it does nothing, and a backspace goes back' \
+  test "$drawn" = $'done\n\n2/32'
+drawn=$(on_terminal 40 24 "const rect = new Rectangle(2);
+  rect.start();
+  rect.feed('\\x1b[31mred\\n');
+  console.log(String(terminal.raw.includes('\\x1b[31mred\\x1b[0m\\n')));
+  rect.finish();")
+check 'a color that a host leaves on ends with its row' test "$drawn" = true
+drawn=$(on_terminal 40 5 "const rect = new Rectangle(20);
+  rect.start();
+  for (let i = 1; i < 10; ++i) rect.feed(i + '\\n');
+  console.log(terminal.text());
+  rect.finish();")
+check 'the view of one host fits a short terminal' test "$drawn" = $'7\n8\n9'
+drawn=$(on_terminal 40 24 "const rect = new Rectangle(1);
+  rect.start();
+  rect.feed('one\\ntwo\\n');
+  console.log(terminal.text());
+  rect.finish();")
+check 'one line of it shows the last one printed' test "$drawn" = two
 
 inventory '{"all": ["a"]}'
 cp "$work/pb/playbash-ctrlc" "$HOME/.local/bin/playbash-ctrlc"

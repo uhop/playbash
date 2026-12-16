@@ -1,7 +1,7 @@
 // src/render.js — the live views: the rectangle for one host, the status
 // board for several. They draw in place and erase themselves.
 
-import {COLOR, LastLines, display, show, truncateToWidth} from './output.js';
+import {COLOR, LastLines, display, fitWidth, show} from './output.js';
 
 // How long a host has printed nothing, once that is worth saying: it may be
 // working, or wait for a server or for an answer, which the operator can tell.
@@ -11,20 +11,31 @@ function quiet(since) {
   return ms < QUIET_MS ? '' : `· quiet ${Math.floor(ms / 1000)}s`;
 }
 
-// Rows drawn in place, above the cursor: each draw replaces the one before.
+// The cursor rests on the row under a live view.
+const rowsThatFit = () => Math.max(1, (display.rows || 24) - 1);
+
+const WRAP_OFF = '\x1b[?7l';
+const WRAP_ON = '\x1b[?7h';
+
+// Rows drawn in place, above the cursor: each draw replaces the one before, so
+// a row takes one line of the screen, and all of them fit on it.
 class InPlace {
   constructor() {
     this.drawn = 0;
   }
-  draw(rows) {
+  draw(allRows) {
+    const rows = allRows.slice(-rowsThatFit());
+    // Out of reach: what scrolled off when the terminal became shorter.
+    this.drawn = Math.min(this.drawn, rowsThatFit());
+    const width = display.columns || 80;
     const up = count => (count > 0 ? `\x1b[${count}A` : '');
     const extra = Math.max(0, this.drawn - rows.length);
-    let out = up(this.drawn);
-    for (const row of rows) out += `\r\x1b[2K${row}\n`;
+    let out = WRAP_OFF + up(this.drawn);
+    for (const row of rows) out += `\r\x1b[2K${fitWidth(row, width)}\n`;
     // Row by row: ESC[J from the top of the screen puts a copy in tmux's history.
     out += '\r\x1b[2K\n'.repeat(extra) + up(extra);
     // The terminal echoes a Ctrl-C as ^C on the line under the rows.
-    show(out + '\r\x1b[2K');
+    show(out + '\r\x1b[2K' + WRAP_ON);
     this.drawn = rows.length;
   }
   erase() {
@@ -55,15 +66,10 @@ export class Rectangle {
   }
   redraw() {
     if (!this.active) return;
-    const width = display.columns || 80;
-    const rows = [];
-    for (let i = 0; i < this.height - 1; ++i) {
-      rows.push(truncateToWidth(this.lines.committed[i] || '', width));
-    }
+    const rows = this.lines.rows(Math.min(this.height, rowsThatFit()));
     const still = quiet(this.lastActivityAt);
-    const current = truncateToWidth(this.lines.current, width - still.length);
-    rows.push(`${current}${COLOR.orange}${still}${COLOR.reset}`);
-    this.view.draw(rows);
+    const last = fitWidth(rows.pop(), (display.columns || 80) - still.length);
+    this.view.draw([...rows, `${last}${COLOR.orange}${still}${COLOR.reset}`]);
   }
   finish() {
     clearInterval(this.timer);
@@ -75,6 +81,9 @@ export class Rectangle {
 }
 
 // --- HostSlot + StatusBoard (multi-host fan-out live view) ---
+
+// Which hosts a short terminal shows first.
+const STATES_TO_WATCH = ['running', 'failed', 'ok', 'pending'];
 
 const SUMMARY_KEYS = [
   'statusWord',
@@ -114,7 +123,8 @@ export class HostSlot {
 }
 
 // Draws in place, from the top: a header, a row for a short notice (Ctrl-C),
-// the finished hosts, the running ones, and the focused host's last lines.
+// the finished hosts, the others, and the focused host's last lines. On a short
+// terminal the last lines give way first, down to one, then the hosts.
 //
 // The focus is on the running host that printed last, and stays until it has
 // been quiet for 500 ms, so two busy hosts don't take it in turns.
@@ -217,19 +227,30 @@ export class StatusBoard {
     if (this.active) this.draw();
   }
 
-  // Sort: finished first, then running. Within each group, descending
-  // host name. The user said "descending"; alphabetically that means z→a.
-  // Among finished, finished-ok and finished-failed are interleaved.
-  sortedSlots() {
-    const finished = this.slots
-      .filter(s => s.state === 'ok' || s.state === 'failed')
-      .slice()
-      .sort((a, b) => b.name.localeCompare(a.name));
-    const running = this.slots
-      .filter(s => s.state === 'running' || s.state === 'pending')
-      .slice()
-      .sort((a, b) => b.name.localeCompare(a.name));
-    return [...finished, ...running];
+  // A row for each host, the finished ones first. Where they don't all fit, the
+  // hosts to watch, the focused one above all, and a count of the rest.
+  hostRows(room) {
+    const isFinished = slot => slot.state === 'ok' || slot.state === 'failed';
+    const sorted = [
+      ...this.slots.filter(isFinished),
+      ...this.slots.filter(slot => !isFinished(slot))
+    ];
+    const rowOf = slot => this.slotRow(slot, slot.name === this.focusName);
+    if (sorted.length <= room) return sorted.map(rowOf);
+
+    const rank = ({name, state}) => (name === this.focusName ? -1 : STATES_TO_WATCH.indexOf(state));
+    const byRank = sorted.toSorted((a, b) => rank(a) - rank(b));
+    const shown = new Set(byRank.slice(0, Math.max(0, room - 1)));
+    const rest = sorted.filter(slot => !shown.has(slot));
+    const counts = STATES_TO_WATCH.map(state => ({
+      state,
+      count: rest.filter(slot => slot.state === state).length
+    }));
+    const told = counts.filter(({count}) => count > 0).map(({count, state}) => `${count} ${state}`);
+    return [
+      ...sorted.filter(slot => shown.has(slot)).map(rowOf),
+      `${COLOR.dim}… ${rest.length} more: ${told.join(', ')}${COLOR.reset}`
+    ];
   }
 
   slotRow(slot, isFocus) {
@@ -262,33 +283,30 @@ export class StatusBoard {
     return `${glyph} ${name} ${tail}`;
   }
 
+  // The focused host's last lines, under a rule. They leave room for two rows of
+  // hosts at least.
+  lastLines(room) {
+    if (this.rectHeight === 0 || room < 4) return [];
+    const height = Math.min(this.rectHeight, Math.max(1, room - this.slots.length - 1));
+    const lines = this.byName.get(this.focusName)?.lines ?? new LastLines(height);
+    return [
+      COLOR.dim + '─'.repeat(40) + COLOR.reset,
+      ...lines.rows(height).map(line => '  ' + line)
+    ];
+  }
+
   draw() {
     if (!this.active) return;
     const notice =
-      Date.now() < this.noticeUntil
-        ? truncateToWidth(`${COLOR.magenta}${this.notice}${COLOR.reset}`, display.columns || 80)
-        : '';
-    const rows = [this.headerLine, notice];
-    for (const slot of this.sortedSlots()) {
-      rows.push(this.slotRow(slot, slot.name === this.focusName));
-    }
-    if (this.rectHeight > 0) {
-      rows.push(COLOR.dim + '─'.repeat(Math.min(display.columns || 80, 40)) + COLOR.reset);
-      const focus = this.focusName ? this.byName.get(this.focusName) : null;
-      const width = (display.columns || 80) - 2; // 2-space indent
-      for (let i = 0; i < this.rectHeight; i++) {
-        let line = '';
-        if (focus) {
-          if (i < this.rectHeight - 1) {
-            line = focus.lines.committed[i] || '';
-          } else {
-            line = focus.lines.current;
-          }
-        }
-        rows.push('  ' + truncateToWidth(line, width));
-      }
-    }
-    this.view.draw(rows);
+      Date.now() < this.noticeUntil ? `${COLOR.magenta}${this.notice}${COLOR.reset}` : '';
+    const room = rowsThatFit() - 2;
+    const lastLines = this.lastLines(room);
+    this.view.draw([
+      this.headerLine,
+      notice,
+      ...this.hostRows(room - lastLines.length),
+      ...lastLines
+    ]);
   }
 
   finish() {

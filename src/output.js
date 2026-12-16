@@ -82,10 +82,6 @@ const STRAY_RE = /\x1b(?!\[[0-9;:]*m)|[\x80-\x9f]/g;
 
 export const stripAnsi = s => s.replace(ESCAPE_RE, '');
 
-export function visibleLength(s) {
-  return stripAnsi(s).length;
-}
-
 // Turns a host's bytes into text that can't drive the operator's terminal:
 // colors stay, where the display has them, and every other escape goes. A
 // character or an escape split between two chunks is held until it is whole.
@@ -123,25 +119,32 @@ export class Cleaner {
 
 export const plainText = text => new Cleaner(false).feed(Buffer.from(text));
 
-// Cut to `width` visible columns. Colors stay, and end with the line.
-export function truncateToWidth(s, width) {
-  if (visibleLength(s) <= width) return s;
+// A color, or a character that stays in its row: no bell, no line or form feed.
+const PIECE_RE = /(\x1b\[[0-9;:]*m)|[^\x00-\x07\x0a-\x1f\x7f]/gu;
+const NO_WIDTH_RE = /[\p{Mn}\p{Me}\p{Cf}]/u;
+// East Asian text and emoji. Terminals disagree on some characters, so the live
+// views turn wrapping off as well.
+const WIDE_RE =
+  /[\p{Emoji_Presentation}\u{1100}-\u{115f}\u{2e80}-\u{303e}\u{3041}-\u{a4cf}\u{a960}-\u{a97c}\u{ac00}-\u{d7a3}\u{f900}-\u{faff}\u{fe10}-\u{fe6b}\u{ff01}-\u{ff60}\u{ffe0}-\u{ffe6}\u{20000}-\u{3fffd}]/u;
+
+// How many columns a character moves the cursor, from `column`.
+function advance(char, column) {
+  if (char === '\t') return 8 - (column % 8);
+  if (char === '\b') return column > 0 ? -1 : 0;
+  if (NO_WIDTH_RE.test(char)) return 0;
+  return WIDE_RE.test(char) ? 2 : 1;
+}
+
+// What fits of a line in `width` columns. Colors stay, and end with the line.
+export function fitWidth(line, width) {
   let out = '';
-  let visible = 0;
-  let i = 0;
-  while (i < s.length && visible < width) {
-    if (s[i] === '\x1b' && s[i + 1] === '[') {
-      let j = i + 2;
-      while (j < s.length && !/[a-zA-Z]/.test(s[j])) j++;
-      out += s.slice(i, j + 1);
-      i = j + 1;
-    } else {
-      out += s[i];
-      visible++;
-      i++;
-    }
+  let column = 0;
+  for (const [piece, color] of line.matchAll(PIECE_RE)) {
+    if (!color) column += advance(piece, column);
+    if (column > width) break;
+    out += piece;
   }
-  return out + '\x1b[0m';
+  return out.includes('\x1b') ? `${out}\x1b[0m` : out;
 }
 
 // --- status line ---
@@ -199,9 +202,16 @@ export class LastLines extends Lines {
   constructor(height) {
     super(line => {
       this.committed.push(line);
-      if (this.committed.length > height - 1) this.committed.shift();
+      if (this.committed.length > Math.max(1, height - 1)) this.committed.shift();
     });
     this.committed = [];
+  }
+  // In one row, the last line that says something.
+  rows(height) {
+    if (height === 1) return [this.current || (this.committed.at(-1) ?? '')];
+    const finished = this.committed.slice(1 - height);
+    const below = Array(height - 1 - finished.length).fill('');
+    return [...finished, ...below, this.current];
   }
 }
 
