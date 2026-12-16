@@ -11,19 +11,41 @@ function quiet(since) {
   return ms < QUIET_MS ? '' : `· quiet ${Math.floor(ms / 1000)}s`;
 }
 
+// Rows drawn in place, above the cursor: each draw replaces the one before.
+class InPlace {
+  constructor() {
+    this.drawn = 0;
+  }
+  draw(rows) {
+    const up = count => (count > 0 ? `\x1b[${count}A` : '');
+    const extra = Math.max(0, this.drawn - rows.length);
+    let out = up(this.drawn);
+    for (const row of rows) out += `\r\x1b[2K${row}\n`;
+    // Row by row: ESC[J from the top of the screen puts a copy in tmux's history.
+    out += '\r\x1b[2K\n'.repeat(extra) + up(extra);
+    // The terminal echoes a Ctrl-C as ^C on the line under the rows.
+    show(out + '\r\x1b[2K');
+    this.drawn = rows.length;
+  }
+  erase() {
+    this.draw([]);
+  }
+}
+
 // --- Rectangle (single-host live view) ---
 
 export class Rectangle {
   constructor(height) {
     this.height = height;
     this.lines = new LastLines(height);
+    this.view = new InPlace();
     this.active = display.isTTY && height > 0;
     this.lastActivityAt = Date.now();
     this.timer = null;
   }
   start() {
     if (!this.active) return;
-    show('\n'.repeat(this.height));
+    this.redraw();
     this.timer = setInterval(() => quiet(this.lastActivityAt) && this.redraw(), 1000);
   }
   feed(text) {
@@ -34,25 +56,19 @@ export class Rectangle {
   redraw() {
     if (!this.active) return;
     const width = display.columns || 80;
-    let out = `\x1b[${this.height}A`;
-    for (let i = 0; i < this.height - 1; i++) {
-      const line = this.lines.committed[i] || '';
-      out += '\r\x1b[2K' + truncateToWidth(line, width) + '\n';
+    const rows = [];
+    for (let i = 0; i < this.height - 1; ++i) {
+      rows.push(truncateToWidth(this.lines.committed[i] || '', width));
     }
     const still = quiet(this.lastActivityAt);
     const current = truncateToWidth(this.lines.current, width - still.length);
-    out += `\r\x1b[2K${current}${COLOR.orange}${still}${COLOR.reset}\n`;
-    // The terminal echoes a Ctrl-C as ^C on the line under the rectangle.
-    out += '\r\x1b[2K';
-    show(out);
+    rows.push(`${current}${COLOR.orange}${still}${COLOR.reset}`);
+    this.view.draw(rows);
   }
   finish() {
     clearInterval(this.timer);
     if (!this.active) return;
-    let out = `\x1b[${this.height}A`;
-    for (let i = 0; i < this.height; i++) out += '\r\x1b[2K\n';
-    out += `\x1b[${this.height}A`;
-    show(out);
+    this.view.erase();
     // Output after a cancel, a dying child's last lines, prints plainly.
     this.active = false;
   }
@@ -108,6 +124,7 @@ export class StatusBoard {
     this.byName = new Map(slots.map(s => [s.name, s])); // name → slot
     this.playbook = playbook;
     this.rectHeight = rectHeight;
+    this.view = new InPlace();
     this.active = display.isTTY;
     this.nameWidth = Math.max(...slots.map(s => s.name.length));
     this.headerLine = `running ${COLOR.bold}${playbook}${COLOR.reset} on ${slots.length} hosts`;
@@ -116,7 +133,6 @@ export class StatusBoard {
     this.pinUntil = 0;
     this.notice = '';
     this.noticeUntil = 0;
-    this.totalRows = 1 + 1 + slots.length + (this.rectHeight > 0 ? 1 + this.rectHeight : 0);
     this.elapsedTimer = null;
   }
 
@@ -125,8 +141,6 @@ export class StatusBoard {
       show(this.headerLine + '\n\n');
       return;
     }
-    // The cursor rests on the row under the board.
-    show('\n'.repeat(this.totalRows));
     this.draw();
     // The times go on while nothing arrives.
     this.elapsedTimer = setInterval(() => this.draw(), 1000);
@@ -250,25 +264,16 @@ export class StatusBoard {
 
   draw() {
     if (!this.active) return;
-    const sorted = this.sortedSlots();
-    let out = `\x1b[${this.totalRows}A`;
-    out += `\r\x1b[2K${this.headerLine}\n`;
     const notice =
       Date.now() < this.noticeUntil
         ? truncateToWidth(`${COLOR.magenta}${this.notice}${COLOR.reset}`, display.columns || 80)
         : '';
-    out += '\r\x1b[2K' + notice + '\n';
-    for (const slot of sorted) {
-      const isFocus = slot.name === this.focusName;
-      out += '\r\x1b[2K' + this.slotRow(slot, isFocus) + '\n';
+    const rows = [this.headerLine, notice];
+    for (const slot of this.sortedSlots()) {
+      rows.push(this.slotRow(slot, slot.name === this.focusName));
     }
     if (this.rectHeight > 0) {
-      out +=
-        '\r\x1b[2K' +
-        COLOR.dim +
-        '─'.repeat(Math.min(display.columns || 80, 40)) +
-        COLOR.reset +
-        '\n';
+      rows.push(COLOR.dim + '─'.repeat(Math.min(display.columns || 80, 40)) + COLOR.reset);
       const focus = this.focusName ? this.byName.get(this.focusName) : null;
       const width = (display.columns || 80) - 2; // 2-space indent
       for (let i = 0; i < this.rectHeight; i++) {
@@ -280,12 +285,10 @@ export class StatusBoard {
             line = focus.lines.current;
           }
         }
-        out += '\r\x1b[2K  ' + truncateToWidth(line, width) + '\n';
+        rows.push('  ' + truncateToWidth(line, width));
       }
     }
-    // The terminal echoes a Ctrl-C as ^C on the line under the board.
-    out += '\r\x1b[2K';
-    show(out);
+    this.view.draw(rows);
   }
 
   finish() {
@@ -295,10 +298,7 @@ export class StatusBoard {
     }
     if (!this.active) return;
     // The summary prints where the board was.
-    let out = `\x1b[${this.totalRows}A`;
-    for (let i = 0; i < this.totalRows; i++) out += '\r\x1b[2K\n';
-    out += `\x1b[${this.totalRows}A`;
-    show(out);
+    this.view.erase();
     // A late notice must not draw over the summary that follows.
     this.active = false;
   }
