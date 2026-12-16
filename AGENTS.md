@@ -84,15 +84,20 @@ warning.
 
 After the maintainer publishes `X.Y.Z`:
 
-1. Read the URL and the hash of the tarball on the registry. The registry can lag a publish by some
-   minutes: repeat until `npm view` prints the URL.
+1. Download the tarball, compare it with the registry's checksum, and print its URL and hash. After
+   a publish, `npm view` can print the URL minutes before the tarball stops answering 404: repeat
+   the block until it prints both.
 
    ```bash
-   npm view playbash@X.Y.Z dist.tarball
-   curl -fsSL "$(npm view playbash@X.Y.Z dist.tarball)" | shasum -a 256
+   V=X.Y.Z
+   T=$(mktemp -d)/playbash.tgz
+   curl -fsSL -o "$T" "$(npm view "playbash@$V" dist.tarball)" &&
+     [ "sha512-$(openssl dgst -sha512 -binary "$T" | openssl base64 -A)" = "$(npm view "playbash@$V" dist.integrity)" ] &&
+     npm view "playbash@$V" dist.tarball &&
+     shasum -a 256 "$T"
    ```
 
-2. In a checkout of the tap, set `url` and `sha256` in `Formula/playbash.rb` to those values.
+2. In a checkout of the tap, set `url` and `sha256` in `Formula/playbash.rb` to that URL and hash.
 3. From the root of that checkout, test the formula through a throwaway tap. If playbash is already
    installed through Homebrew, run `brew uninstall playbash` first and reinstall it afterward:
    Homebrew refuses a copy from a second tap.
