@@ -197,18 +197,26 @@ export class Lines {
   }
 }
 
+const isBlank = line => !stripAnsi(line).trim();
+
 // The last `height` rows of a stream: finished lines, then the current one.
+// Blank lines in a row count as one: `docker compose pull` prints rows of them
+// to draw over, with the cursor moves that the cleaner drops.
 export class LastLines extends Lines {
   constructor(height) {
     super(line => {
+      if (isBlank(line) && isBlank(this.committed.at(-1) ?? '')) return;
       this.committed.push(line);
-      if (this.committed.length > Math.max(1, height - 1)) this.committed.shift();
+      // Two at least: one of them says something.
+      if (this.committed.length > Math.max(2, height - 1)) this.committed.shift();
     });
     this.committed = [];
   }
   // In one row, the last line that says something.
   rows(height) {
-    if (height === 1) return [this.current || (this.committed.at(-1) ?? '')];
+    if (height === 1) {
+      return [[...this.committed, this.current].findLast(line => !isBlank(line)) ?? ''];
+    }
     const finished = this.committed.slice(1 - height);
     const below = Array(height - 1 - finished.length).fill('');
     return [...finished, ...below, this.current];

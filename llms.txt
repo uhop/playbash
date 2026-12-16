@@ -31,7 +31,7 @@ Targets come first: comma-separated hosts and groups from `~/.config/playbash/in
 - `playbash put TARGETS LOCAL [REMOTE]`, `playbash get TARGETS REMOTE [LOCAL]`: copy files; `{host}` in a path expands per target.
 - `playbash list`, `playbash hosts`, `playbash log [HOST] [PLAYBOOK]`, `playbash doctor`.
 - `playbash --libs`: print the installed package's folder of `playbash.sh` and `playbash-pkg.sh`, for a script outside a run: `source "$(playbash --libs)/playbash.sh"`.
-- Options: `-n N` (live lines), `-p N` (parallel hosts), `--sudo` (type the password once, answered on each host's prompt), `--report` (plain-text summary on stdout), `-N` (skip the reach check).
+- Options: `-n N` (live lines), `-p N` (parallel hosts), `--asc` or `--desc` (hosts sorted by name; as typed by default), `--sudo` (type the password once, answered on each host's prompt), `--report` (plain-text summary on stdout), `-N` (skip the reach check).
 
 Exit status: a single-host run exits with the host's status; a run on several hosts exits 1 when any failed; a cancelled run exits 130.
 

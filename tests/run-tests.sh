@@ -746,6 +746,18 @@ drawn=$(on_terminal 40 24 "const rect = new Rectangle(1);
   console.log(terminal.text());
   rect.finish();")
 check 'one line of it shows the last one printed' test "$drawn" = two
+drawn=$(on_terminal 40 24 "const rect = new Rectangle(1);
+  rect.start();
+  rect.feed('one\\ntwo\\n\\n');
+  console.log(terminal.text());
+  rect.finish();")
+check 'and not a blank one after it' test "$drawn" = two
+drawn=$(on_terminal 40 24 "const rect = new Rectangle(6);
+  rect.start();
+  rect.feed('one\\n\\n\\x1b[0m\\n  \\n\\ntwo\\n\\nthree');
+  console.log(terminal.text());
+  rect.finish();")
+check 'blank lines in a row show as one' test "$drawn" = $'one\n\ntwo\n\n\nthree'
 
 inventory '{"all": ["a"]}'
 cp "$work/pb/playbash-ctrlc" "$HOME/.local/bin/playbash-ctrlc"
@@ -879,6 +891,12 @@ out=$(on_hosts exec pair -- 'printf "a\rb\033[31mc\033[0m\n\nd"' || true)
 check 'exec on several hosts prints each one'"'"'s output under its name' \
   matches "$(tr '\n' '|' <<<"$out")" '✓ inst exec in [0-9.]*s\|  bc\|\|  d\|✓ bare exec in [0-9.]*s\|  bc\|\|  d\|'
 check 'and nothing on stderr' test ! -s "$work/stderr"
+order_of() { (on_hosts exec "$@" -- true || true) | sed -n 's/^✓ \([a-z]*\) .*/\1/p' | paste -sd, -; }
+check 'the hosts go in the order typed' test "$(order_of bare,inst)" = bare,inst
+check '--asc sorts them from A to Z' test "$(order_of pair --asc)" = bare,inst
+check '--desc from Z to A' test "$(order_of bare,inst --desc)" = inst,bare
+check 'and the last one given wins' \
+  test "$(order_of pair --desc --asc) $(order_of bare,inst --asc --desc)" = 'bare,inst inst,bare'
 book news 'source "$PLAYBASH_LIBS/playbash.sh"; playbash_reboot "kernel updated"'
 on_hosts run pair news --report >/dev/null || true
 check 'with --report, stdout has the report' showed 'reboot - kernel updated'

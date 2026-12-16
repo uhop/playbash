@@ -823,7 +823,12 @@ playbook is in the command because an `exec` writes its log beside the others of
   - Rows are cleared one at a time. `ESC[J` from the top of the screen makes tmux keep the screen in
     its history.
 - The board lists the hosts in the order they were typed, as the summary does, the finished ones
-  above the others (Eugene, 2026-12-15). Through 4.2.0 each group went from Z to A.
+  above the others (Eugene, 2026-12-15). Through 4.2.0 each group went from Z to A. `--asc` and
+  `--desc` sort the list of targets once, so the board, the summary, the report, and the order hosts
+  start in with `-p` agree.
+- Blank lines in a row show as one in a live view. `docker compose pull` prints empty rows, moves
+  the cursor up, and draws its list over them; the cursor moves are cut, so the empty rows stayed
+  and filled the view (Eugene, 2026-12-13). Files, pipes, and the log keep every line.
 - Treats `\r\n` as a single line ending; only treats lone `\r` as a progress-bar line reset.
   PTY-translated streams use `\r\n`, so getting this wrong wipes every line before commit (this was
   a bug caught during milestone-5 dogfooding).

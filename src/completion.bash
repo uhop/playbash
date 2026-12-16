@@ -72,7 +72,7 @@ _playbash() {
     return
   fi
 
-  local options="-p --parallel --sudo -N --no-precheck -h --help"
+  local options="-p --parallel --asc --desc --sudo -N --no-precheck -h --help"
   case "$subcommand" in
     list|hosts|doctor)
       if [[ "$cur" == -* ]]; then
@@ -84,8 +84,8 @@ _playbash() {
       __playbash_complete_files "$cur"
       return
       ;;
-    exec) options="-n --lines -p --parallel --sudo -N --no-precheck -h --help" ;;
-    run|debug|push) options="-n --lines -p --parallel --sudo --report -N --no-precheck -h --help" ;;
+    exec) options="-n --lines $options" ;;
+    run|debug|push) options="-n --lines $options --report" ;;
   esac
 
   # These take a number, with nothing to offer.

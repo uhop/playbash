@@ -72,7 +72,8 @@ targets:
 options:
   -n, --lines N      live output rectangle height (default 5; exec defaults to 0)
   -p, --parallel N   max concurrent hosts (default 0 = unlimited)
-  --sudo            prompt for a password and inject on sudo/doas prompts
+  --asc, --desc      sort the hosts by name, A to Z or Z to A (default: as typed)
+  --sudo             prompt for a password and inject on sudo/doas prompts
   --report           plain-text summary of actionable events to stdout (run/push)
   -N, --no-precheck  skip ssh connectivity pre-flight check
   --stats            show log file counts and sizes (per-host or per-command)
@@ -85,15 +86,17 @@ For more information visit: ${HOMEPAGE}`;
 
 // --- main dispatcher ---
 
-let values, positionals;
+let values, positionals, tokens;
 try {
-  ({values, positionals} = parseArgs({
+  ({values, positionals, tokens} = parseArgs({
     options: {
       lines: {type: 'string', short: 'n'},
       sudo: {type: 'boolean', default: false},
       report: {type: 'boolean', default: false},
       'no-precheck': {type: 'boolean', short: 'N', default: false},
       parallel: {type: 'string', short: 'p', default: '0'},
+      asc: {type: 'boolean', default: false},
+      desc: {type: 'boolean', default: false},
       stats: {type: 'boolean', default: false},
       'by-command': {type: 'boolean', default: false},
       prune: {type: 'string'},
@@ -104,7 +107,8 @@ try {
       version: {type: 'boolean', short: 'v', default: false},
       help: {type: 'boolean', short: 'h', default: false}
     },
-    allowPositionals: true
+    allowPositionals: true,
+    tokens: true
   }));
 } catch (err) {
   if (err.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' && /--prune/.test(err.message)) {
@@ -126,6 +130,9 @@ const linesFlag =
         return n;
       })()
     : null;
+
+// The last one given wins.
+const order = tokens.findLast(({name}) => name === 'asc' || name === 'desc')?.name;
 
 if (values['bash-completion']) {
   cmdBashCompletion();
@@ -157,6 +164,8 @@ const [command, ...rest] = positionals;
 async function resolveAndValidate(targetArg) {
   const {targets, skipped} = await filterSelf(resolveTargets(targetArg, loadInventory()));
   const hasSelf = targets.some(t => t.isSelf);
+  if (order) targets.sort((a, b) => a.name.localeCompare(b.name));
+  if (order === 'desc') targets.reverse();
 
   if (targets.length === 0) {
     if (skipped.length > 0) die(`all targets resolved to self; add @self to include`);

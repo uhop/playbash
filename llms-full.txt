@@ -63,6 +63,7 @@ Options:
 
 - `-n, --lines N`: live output lines (default 5; `exec` defaults to 0).
 - `-p, --parallel N`: hosts at a time (default 0, all).
+- `--asc`, `--desc`: sort the hosts by name, A to Z or Z to A, in the live view, the summary, `--report`, and the order they start in with `-p`. The default is the order of the targets. The last one given wins.
 - `--sudo`: prompt once for a password and type it at every `sudo` or `doas` prompt of each host. The wrapper types it only while a process named `sudo` or `doas` waits for it on the playbook's terminal with echo off. Another program's `Password:` prompt, such as that of `su` or `docker login`, or a `sudo` in a nested terminal (`ssh -t`), stops the host with `needs password`. Don't use it with playbooks or utilities you don't trust: after `sudo` accepts the password, the rest of the playbook can run commands as root. A refused password stops the host with `wrong password`. Without it, a host that asks for a password stops with `needs sudo`.
 - `--report`: print a plain-text summary of the actionable events on stdout (`run`, `push`).
 - `-N, --no-precheck`: skip the reach check before the run.
@@ -73,7 +74,7 @@ One Ctrl-C interrupts the running section of the host on screen, and its playboo
 
 A live view marks a host that has printed nothing for 30 seconds (`· quiet 95s`). Silence stops a host only when `PLAYBASH_STDIN_WATCH_TIMEOUT=SECONDS` is set, with the status `stuck (idle)`; there is no limit by default.
 
-On several targets, the live view lists the hosts in the order of the targets, the finished ones first. On a terminal too short for all of them, it shows the focused and the running hosts first and counts the rest.
+On several targets, the live view lists the hosts in the order of the targets, the finished ones first. On a terminal too short for all of them, it shows the focused and the running hosts first and counts the rest. Blank lines in a row show as one in a live view; files, pipes, and `playbash log` keep them.
 
 Everything a run prints goes to stdout, the summary included; stderr holds only playbash's own errors. With `--report`, stdout holds the report and the summary goes to stderr. In a file or a pipe the output is plain text: no colors or other escapes, and a progress bar's last state only. It is not an exact copy of a command's output, since a host's command runs on a terminal that joins its stderr with its stdout; copy files with `get`. A reader that quits (`| head`) doesn't stop the run: its log has the rest, and Ctrl-C cancels it. A run on one host says so on stderr when stderr is a terminal. `NO_COLOR` or `PLAYBASH_NO_COLOR`, with any value, turns colors off on a terminal.
 
