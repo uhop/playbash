@@ -20,7 +20,7 @@ macOS, as the operator machine and as targets; Windows is out of scope.
 - **The remote side runs under bash 3.2.** `remote/playbash.sh`, `remote/playbash-pkg.sh`, and
   `examples/*` run on a Mac's `/bin/bash`: no `declare -g`, associative arrays, `${var,,}`,
   `mapfile`, or other bash 4 features. `tests/run-tests.sh` checks the helper through `/bin/bash`,
-  and CI's macOS jobs run the whole suite under it.
+  and CI's macOS job runs the whole suite under it.
 - **Command lines sent over SSH run under the target's login shell**, zsh on a stock Mac: keep them
   to what POSIX `sh` and zsh both read, with no globs and no reliance on word splitting. The suite
   sends them to a fake zsh host where zsh is installed.

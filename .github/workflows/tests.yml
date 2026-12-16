@@ -15,11 +15,17 @@ jobs:
   tests:
     name: Node.js ${{matrix.node-version}} on ${{matrix.os}}
     runs-on: ${{matrix.os}}
+    timeout-minutes: 10
 
     strategy:
       matrix:
-        os: [ubuntu-latest, macOS-latest]
+        os: [ubuntu-latest]
         node-version: [22, 24, 26]
+        # One Mac: GitHub runs short of them, and a job that gets none turns the run red. The
+        # oldest Node, since the latest runs on a Mac by hand before a commit.
+        include:
+          - os: macOS-latest
+            node-version: 22
 
     steps:
       - uses: actions/checkout@v7
