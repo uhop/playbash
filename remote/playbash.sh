@@ -20,21 +20,15 @@
 
 _playbash_report_broken=
 
-# Ctrl-C ends only the running section: a section's subshell resets the trap
-# and dies, and this shell runs the trap once the subshell exits, then goes on.
-# Run directly, a second press within 2 s ends the whole playbook; signals that
-# arrive together run the trap once, so it ends the group with SIGTERM rather
-# than re-raising SIGINT. Under the runner (PLAYBASH_HOST set) every SIGINT is
-# one press the runner forwarded, and the runner itself cancels on a second.
-_playbash_int_at=-100
-_playbash_on_int() {
-  if [ -z "${PLAYBASH_HOST:-}" ] && (( SECONDS - _playbash_int_at <= 2 )); then
-    trap - INT TERM
-    kill -TERM 0
-  fi
-  _playbash_int_at=$SECONDS
-}
-trap _playbash_on_int INT
+# Under the runner (PLAYBASH_HOST set), a SIGINT is a Ctrl-C at its live view
+# and ends only the running section: the section's subshell resets the trap and
+# dies, and this shell goes on. By hand, Ctrl-C ends the playbook, also when the
+# running command handles it and so ends by itself.
+if [ -n "${PLAYBASH_HOST:-}" ]; then
+  trap : INT
+else
+  trap 'trap - INT; kill -INT $$' INT
+fi
 
 # Whether descriptor $1 takes colors, by the rule src/output.js applies.
 _playbash_colors() {
@@ -164,6 +158,25 @@ playbash_step() {
   export PLAYBASH_STEP
 }
 
+# stty on the terminal this runs on; without one, nothing.
+_playbash_tty() {
+  { stty "$@" </dev/tty; } 2>/dev/null || true
+}
+
+# The same to change its settings, and to show the cursor. Only in the
+# foreground, since a background job that sets the terminal is stopped.
+_playbash_tty_set() {
+  case $(ps -o stat= -p $$ 2>/dev/null) in
+    *+*) _playbash_tty "$@"; { printf '\033[?25h' >/dev/tty; } 2>/dev/null || true ;;
+  esac
+}
+
+# In a terminal that an earlier command left raw, Ctrl-C sends no signal, and a
+# line starts where the last one ended.
+case $(_playbash_tty -a) in
+  *-isig*) _playbash_tty_set isig icanon iexten echo opost icrnl ;;
+esac
+
 # `playbash_section NAME CMD [ARGS...]` prints NAME as a heading and runs CMD, a
 # function or a program, in a subshell with `set -e`. A failure is an event, and
 # the playbook goes on; `playbash_section_report`, as its last command, then
@@ -186,11 +199,14 @@ playbash_section() {
   local prev_e=
   case $- in *e*) prev_e=1 ;; esac
   set +e
+  local tty
+  tty=$(_playbash_tty -g)
   printf '\n'
   _playbash_show "$name"
   _playbash_mark start
   ( set -e; "$@" )
   rc=$?
+  if [ "$(_playbash_tty -g)" != "$tty" ]; then _playbash_tty_set "$tty"; fi
   [ $rc -eq 0 ] || _playbash_mark "failed;$name"
   [ -n "$prev_e" ] && set -e
 

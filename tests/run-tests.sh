@@ -511,7 +511,7 @@ wait_step() {
 }
 printf '%s\n' '#!/usr/bin/env bash' 'set -euCo pipefail' \
   'source "$PLAYBASH_LIBS/playbash.sh"' \
-  'step() { echo "$1" >>"$STEPS"; sleep "$2"; }' \
+  'step() { if [ -n "${HANDLES:-}" ]; then trap "exit 3" INT; fi; echo "$1" >>"$STEPS"; sleep "$2"; }' \
   'playbash_section one step one 30' \
   'playbash_section two step two "${SLOW_TWO:-0}"' \
   'playbash_section three step three 0' \
@@ -528,13 +528,15 @@ press_at() {
   wait "$pid" || rc=$?
   echo "$rc"
 }
-check 'one press fails only the running section' test "$(press_at one)" = 1
+check 'by hand, one press ends the playbook' test "$(press_at one)" = 130
+check 'before the next section' test "$(steps)" = one
+check 'also when the command handles it' test "$(HANDLES=1 press_at one) $(steps)" = '130 one'
+check 'under the runner, one press fails only the running section' \
+  test "$(PLAYBASH_HOST=h press_at one)" = 1
 check 'and the rest of the playbook runs' test "$(steps)" = one,two,three
 check 'the section is reported as interrupted' event '"msg":"interrupted","kind":"section","target":"one"'
 check 'and counts as a failure' event 'section failures: one'
-check 'a second press within 2 s ends a direct run' test "$(SLOW_TWO=30 press_at one two)" = 143
-check 'before the next section' test "$(steps)" = one,two
-check 'under the runner each press interrupts one section' \
+check 'each press interrupts one section' \
   test "$(PLAYBASH_HOST=h SLOW_TWO=30 press_at one two)" = 1
 check 'and the playbook goes on' test "$(steps)" = one,two,three
 check 'both are counted' event 'section failures: one, two'
@@ -1091,9 +1093,9 @@ check 'a playbook here without its exec bit fails' fails on_hosts run @self bare
 check 'and says why' showed 'not executable there'
 # Runs a command on a terminal of its own, with this stdin as its keyboard.
 # (pty.spawn would do, but Python 3.9's, a stock Mac's, outlives the command.)
-printf '%s\n' 'import os, pty, select, sys' \
+printf '%s\n' 'import os, pty, select, signal, sys' \
   'pid, fd = pty.fork()' \
-  'if pid == 0: os.execvp(sys.argv[1], sys.argv[1:])' \
+  'if pid == 0: signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
   'ends = [0, fd]' \
   'while True:' \
   '    for end in select.select(ends, [], [])[0]:' \
@@ -1114,6 +1116,45 @@ for host in inst @self; do
   check "$host: one Ctrl-C at the live view ends the running section" matches "$out" 'one .*interrupted'
   check "$host: and the run goes on" test "$(steps)" = one,two,three
 done
+# A command that ends and leaves the terminal raw, as chezmoi 2.75.0 does.
+printf '%s\n' '#!/usr/bin/env bash' 'set -euCo pipefail' \
+  'source "$PLAYBASH_LIBS/playbash.sh"' \
+  'playbash_section raw stty raw -echo' \
+  'playbash_section after sh -c "stty -a >\"$STEPS.tty\""' \
+  'playbash_section one sh -c "echo one >>\"$STEPS\"; sleep 5"' \
+  'playbash_section two sh -c "echo two >>\"$STEPS\""' \
+  'playbash_section_report' >|"$work/pb/leaves-raw"
+chmod +x "$work/pb/leaves-raw"
+command rm -f "$work/steps.log" "$work/steps.log.tty"
+{ wait_step one && sleep 0.5 && printf '\003'; } |
+  PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" typing "$work/pb/leaves-raw" >/dev/null || true
+modes=$(tr ' ;' '\n\n' <"$work/steps.log.tty" | grep -xE -- '-?(opost|isig|icanon|echo)' | sort | tr '\n' ' ')
+check 'a section that leaves the terminal raw changes it for no other' test "$modes" = 'echo icanon isig opost '
+check 'and Ctrl-C still ends the playbook' test "$(steps)" = one
+# One that a command before the playbook left so, with its echo on.
+printf '%s\n' '#!/usr/bin/env bash' 'set -euCo pipefail' \
+  'source "$PLAYBASH_LIBS/playbash.sh"' \
+  'playbash_section one sh -c "stty -a >\"$STEPS.tty\"; echo one >>\"$STEPS\"; sleep 2"' \
+  'playbash_section two sh -c "echo two >>\"$STEPS\""' >|"$work/pb/starts-raw"
+chmod +x "$work/pb/starts-raw"
+command rm -f "$work/steps.log" "$work/steps.log.tty"
+{ wait_step one && sleep 0.5 && printf '\003\003\003'; } |
+  PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" typing sh -c 'stty raw; exec "$1"' _ "$work/pb/starts-raw" >/dev/null || true
+modes=$(tr ' ;' '\n\n' <"$work/steps.log.tty" | grep -xE -- '-?(opost|isig|icanon|echo)' | sort | tr '\n' ' ')
+check 'a playbook started in a raw terminal sets it right' test "$modes" = 'echo icanon isig opost '
+check 'so Ctrl-C ends it' test "$(steps)" = one
+# The terminal is the foreground's: a background job that sets it is stopped.
+printf '%s\n' '#!/usr/bin/env bash' 'set -euCo pipefail' \
+  'source "$PLAYBASH_LIBS/playbash.sh"' \
+  'playbash_section one sh -c "echo one >>\"$STEPS\"; sleep 2"' \
+  'playbash_section two sh -c "echo two >>\"$STEPS\""' >|"$work/pb/behind"
+chmod +x "$work/pb/behind"
+command rm -f "$work/steps.log"
+PLAYBASH_LIBS="$libs" STEPS="$work/steps.log" typing bash -c \
+  'set -m; "$1" & sleep 1; stty -echo; wait "$!"; stty -a >|"$STEPS.tty"; kill -KILL -- "-$!" 2>/dev/null' \
+  _ "$work/pb/behind" </dev/null >/dev/null || true
+check 'a playbook in the background runs on when the terminal changes' test "$(steps)" = one,two
+check 'and leaves it as it is' grep -qE -- '-echo( |;|$)' "$work/steps.log.tty"
 book stubborn 'trap "" TERM; echo $$ >|"$HOME/stubborn"; echo one >>"$STEPS"; while :; do sleep 0.2; done'
 command rm -f "$work/steps.log"
 STEPS="$work/steps.log" python3 -c "$own_group" "$HOME/.local/bin/playbash" run @self stubborn >/dev/null 2>|"$work/stderr" &

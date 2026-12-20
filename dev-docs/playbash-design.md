@@ -340,12 +340,25 @@ limits:
   (`PLAYBASH_WRAP_FEATURES`), for hosts whose wrapper was older than the runner. A run stages its
   own wrapper, so that can't happen. An `exec` trusts this machine's record of the host, and can
   meet a wrapper that another machine's playbash staged; all published versions handle SIGUSR1.
-- **The playbook side.** `playbash.sh` traps SIGINT in the playbook's shell. A section's subshell
-  resets the trap and dies with exit 130, which `playbash_section` reports as `interrupted`. The
-  shell runs the trap after the subshell exits and goes on to the next section. Run directly, two
-  presses within 2 seconds end the playbook: the trap sends SIGTERM to its process group, because
-  signals that arrive together run a trap once. Under the runner (`PLAYBASH_HOST` set), the runner
-  owns the second press, so every SIGINT interrupts one section.
+- **The playbook side.** Under the runner (`PLAYBASH_HOST` set), `playbash.sh` traps SIGINT in the
+  playbook's shell. A section's subshell resets the trap and dies with exit 130, which
+  `playbash_section` reports as `interrupted`. The shell runs the trap after the subshell exits and
+  goes on to the next section. The runner owns the second press, so every SIGINT interrupts one
+  section.
+- **By hand, one Ctrl-C ends the playbook.** Through 4.2.0 it ended the running section, and a
+  second press within 2 seconds ended the playbook. Eugene, 2026-12-20: _"I expected that running a
+  script locally would like running a regular script without any special Ctrl-C handling for
+  simplicity."_ One trap stays, which ends the shell by the same signal. Without it, a command that
+  handles Ctrl-C and exits with a status of its own, as Homebrew does, is a failed section, and the
+  playbook goes on.
+- **A terminal left raw.** In raw mode, Ctrl-C sends no signal, and a line starts where the last one
+  ended. chezmoi 2.75.0 leaves the terminal so when its refresh of an external file gets a 304
+  ([its issue 5338](https://github.com/twpayne/chezmoi/issues/5338)); on 2026-12-20 that garbled a
+  `playbash-weekly` run by hand, and nothing could stop it. So `playbash_section` reads the settings
+  before its command and puts them back after it, and shows the cursor. The next run started in that
+  terminal, where a held Ctrl-C showed as a row of `^C` and stopped nothing, so `playbash.sh` also
+  turns the signals back on as it loads. It sets the terminal only from the foreground, since a
+  background job that does is stopped.
 - **Limits.** A program that handles SIGINT itself, such as a package manager in the middle of an
   install, decides what an interrupt means for it. A top-level command outside a section and outside
   an `if` that dies of SIGINT still ends the playbook through `set -e`.
