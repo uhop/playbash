@@ -27,7 +27,8 @@ Why it might be for you:
 npm install -g playbash
 ```
 
-Or install it with Homebrew:
+If you switch Node.js versions with a tool such as nvm, install it with Homebrew instead, since a
+global npm package belongs to one Node.js version:
 
 ```bash
 brew install uhop/tap/playbash

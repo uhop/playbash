@@ -16,7 +16,7 @@
 
 ```bash
 npm install -g playbash
-# or
+# or, if you switch Node.js versions (nvm), since a global npm package belongs to one version:
 brew install uhop/tap/playbash
 ```
 
