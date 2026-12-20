@@ -130,6 +130,8 @@ unattended updates.
 
 ## Release notes
 
+- 4.3.0 _Live views that fit the terminal, hosts in the order that you type them, and `--asc` and
+  `--desc`. Breaking: one Ctrl-C ends a playbook that you run by hand._
 - 4.2.0 _Fixed the `--sudo` password showing in the output and the log. `daily` on a Mac goes on
   past a macOS update, and a failed section shows its last lines._
 - 4.1.0 _Fixed `get` emptying a local file when the host doesn't have that file. Section headings,

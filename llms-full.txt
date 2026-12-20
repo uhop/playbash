@@ -98,7 +98,7 @@ set -euCo pipefail
 source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
 ```
 
-- `playbash_section NAME COMMAND [ARGS...]`: print a blank line and NAME on stdout as a heading, then run COMMAND (a function or an executable) in a subshell with `set -e` on. A failure is recorded under NAME and the playbook goes on. A section that COMMAND runs, also in a script it starts, goes by its full name, `OUTER/NAME`, in its heading and in the summary.
+- `playbash_section NAME COMMAND [ARGS...]`: print a blank line and NAME on stdout as a heading, then run COMMAND (a function or an executable) in a subshell with `set -e` on. A failure is recorded under NAME and the playbook goes on. A section that COMMAND runs, also in a script it starts, goes by its full name, `OUTER/NAME`, in its heading and in the summary. When COMMAND leaves the terminal changed, such as in raw mode, its settings are put back.
 - `playbash_section_report`: record the failed sections as one `error` event and return 1 when any failed. Make it the playbook's last command, and the last command of a script with sections that a section runs: the summary then lists that script's failed sections and leaves out the outer one.
 - `playbash_section_reset`: forget the failures recorded so far.
 - `playbash_step NAME`: label the events that follow (`$PLAYBASH_STEP`); `playbash_section` sets it.
@@ -109,7 +109,7 @@ source "${PLAYBASH_LIBS:-$HOME/.cache/playbash-staging}/playbash.sh"
 - `playbash_reboot MESSAGE`: `playbash_action reboot MESSAGE`.
 - `playbash_local [NAME]`: source `~/.config/playbash/local/NAME.sh` when this host has one, so one host adds sections to a shared playbook. NAME defaults to the playbook's file name without `playbash-` and `.sh`. A file that doesn't parse is skipped with an error; a failure in it fails the run without stopping the rest.
 
-Ctrl-C under the runner interrupts the running section; run by hand, one Ctrl-C ends the section and a second within 2 seconds ends the playbook.
+Ctrl-C under the runner interrupts the running section. Run by hand, a playbook is a script like any other: one Ctrl-C ends it, also in a terminal that an earlier command left in raw mode.
 
 Headings and the package steps' command lines are bold cyan when stdout is a terminal, and the events a playbook run by hand prints are colored when stderr is one. `NO_COLOR` or `PLAYBASH_NO_COLOR` in the playbook's environment, with any value, turns both off. Under the runner a playbook always has a terminal, on `@self` too.
 
