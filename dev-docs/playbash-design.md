@@ -855,8 +855,9 @@ playbook is in the command because an `exec` writes its log beside the others of
   terminal.
 
 The summary uses minimal color: green ✓, bold-white-on-red ✗ block, magenta ⏵ for actions, orange ⚠
-for warnings. Orange (instead of yellow) was chosen for dark/light terminal compatibility.
-`NO_COLOR` and `PLAYBASH_NO_COLOR` env overrides are honored, for a host's colors too.
+for warnings. Orange (instead of yellow) was chosen for dark/light terminal compatibility, and the
+helper prints the warnings of a run by hand in it too. `NO_COLOR` and `PLAYBASH_NO_COLOR` env
+overrides are honored, for a host's colors too.
 
 ### Where the output goes
 

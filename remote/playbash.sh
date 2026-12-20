@@ -56,7 +56,7 @@ if _playbash_colors 2; then
   _playbash_c_reset=$'\033[0m'
   _playbash_c_dim=$'\033[2m'
   _playbash_c_info=$'\033[36m'
-  _playbash_c_warn=$'\033[33m'
+  _playbash_c_warn=$'\033[38;5;208m'
   _playbash_c_error=$'\033[31m'
   _playbash_c_action=$'\033[35m'
 else

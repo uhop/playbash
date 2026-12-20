@@ -914,6 +914,12 @@ terminal "$pb doctor >|'$work/doc.txt'" >/dev/null || true
 check 'a file gets none from a terminal' bash -c 'grep -q "playbash doctor" "$1" && ! grep -q "$2" "$1"' _ "$work/doc.txt" "$esc"
 out=$(kept "$HOME/.local/bin/playbash" log inst loud || true)
 check 'log prints the same lines' test "$(head -3 <<<"$out")" = $'red?plain\ndone\nlast'
+orange=$(env -u NO_COLOR -u PLAYBASH_NO_COLOR node --input-type=module -e "
+  import {COLOR, showOn} from '$src/output.js';
+  showOn({isTTY: true});
+  process.stdout.write(COLOR.orange)")
+check "by hand, a warning has the summary's color" \
+  grep -qF "${orange}WARN" <<<"$(terminal "bash -c \". '$libs/playbash.sh'; playbash_warn careful\"")"
 # Six steps, each counted on the host, so a run cut short shows.
 six='rm -f ~/steps; for i in 1 2 3 4 5 6; do echo "step $i"; echo "$i" >>~/steps; sleep 0.2; done'
 book six "$six; exit 3"
